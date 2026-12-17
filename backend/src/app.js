@@ -41,7 +41,7 @@ function serializeEvent(event, clock, withOrganizer = false) {
     capacity: event.capacity, fee: event.fee, opening: event.opening.toISOString(),
     closing: event.closing.toISOString(), published: event.published, state: eventState(event, clock),
   }
-  if (withOrganizer && event.organizer) result.organizer = publicUser(event.organizer)
+  if (withOrganizer && event.organizer) result.organizer = { name: event.organizer.name }
   return result
 }
 
@@ -184,7 +184,7 @@ app.get('/api/events', asyncRoute(async (req, res) => {
 }))
 app.get('/api/events/:code', asyncRoute(async (req, res) => {
   const festival = await getFestival()
-  const event = await Event.findOne({ code: req.params.code }).populate('organizer', 'name email role university division')
+  const event = await Event.findOne({ code: req.params.code }).populate('organizer', 'name')
   if (!event) return fail(res, 404, 'Event not found.')
   const token = req.cookies[cookieName]
   let user = null

@@ -3,7 +3,7 @@
 !.env.example
 node_modules/
 dist/
-public/
+/public/
 coverage/
 npm-debug.log*
 .vercel/

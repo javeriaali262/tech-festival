@@ -10,7 +10,7 @@
     "dev:server": "node --watch backend/src/index.js",
     "dev:client": "vite --config frontend/vite.config.js",
     "seed": "node backend/scripts/seed.js",
-    "test": "node --test backend/test",
+    "test": "node --test backend/test frontend/test",
     "lint": "eslint --config frontend/eslint.config.js frontend/src",
     "build": "vite build --config frontend/vite.config.js",
     "preview": "vite preview --config frontend/vite.config.js"

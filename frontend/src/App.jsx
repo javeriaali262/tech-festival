@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useState } from 'react'
 import { BrowserRouter, Link, Navigate, Route, Routes, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import './App.css'
 import { api } from './api.js'
+import { addCalendarDays } from './date.js'
 
 const Session = createContext(null)
 const routes = {
@@ -103,7 +104,7 @@ function Home() {
   return <main>
     <section className="hero">
       <div className="hero-copy"><span className="eyebrow">HOME · INNOVATION · COLLABORATION · IMPACT</span><h1>{festival.title}</h1>
-        <div className="hero-facts"><div><span>DATES</span><b>{formatFestivalDate(festival.firstDate)} — {formatFestivalDate(addDays(festival.firstDate, 2))}</b></div><div><span>PROFILE ID</span><b>P26</b></div><div><span>FESTIVAL TIME · PKT</span><b>{formatDateTime(festival.clock)}</b></div><div><span>PUBLISHED EVENTS</span><b>{data.totalPublished}</b></div></div>
+        <div className="hero-facts"><div><span>DATES</span><b>{formatFestivalDate(festival.firstDate)} — {formatFestivalDate(addCalendarDays(festival.firstDate, 2))}</b></div><div><span>PROFILE ID</span><b>P26</b></div><div><span>FESTIVAL TIME · PKT</span><b>{formatDateTime(festival.clock)}</b></div><div><span>PUBLISHED EVENTS</span><b>{data.totalPublished}</b></div></div>
         {user?.role === 'Judge' && <div className="judge-identity-summary"><b>{user.name}</b><span>{user.email}</span><span>{user.role}</span></div>}
         <div className="hero-actions"><Link className="btn lime" to="/events">Browse Events <span aria-hidden="true">→</span></Link><Link className="btn outline" to="/register">Register</Link><Link className="btn outline" to="/signin">Sign In</Link></div>
       </div>
@@ -368,7 +369,6 @@ function App() { return <BrowserRouter><SessionProvider><Layout /></SessionProvi
 function initials(name='') { return name.split(/\s+/).filter(Boolean).map(part => part[0]).join('').slice(0,2).toUpperCase() }
 function formatDateTime(value) { return new Intl.DateTimeFormat('en-PK', { dateStyle:'medium', timeStyle:'short', timeZone:'Asia/Karachi', hourCycle:'h23' }).format(new Date(value)) }
 function formatFestivalDate(value) { return new Intl.DateTimeFormat('en-PK', { day:'numeric', month:'short', year:'numeric', timeZone:'Asia/Karachi' }).format(new Date(`${String(value).slice(0,10)}T00:00:00+05:00`)) }
-function addDays(date, days) { const result=new Date(`${String(date).slice(0,10)}T00:00:00+05:00`); result.setUTCDate(result.getUTCDate()+days); return result.toISOString() }
 function toLocalInput(value) { if (!value) return ''; const d=new Date(value); const shifted=new Date(d.getTime()+5*60*60*1000); return shifted.toISOString().slice(0,16) }
 
 export default App
