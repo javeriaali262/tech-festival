@@ -1,0 +1,363 @@
+import bcrypt from 'bcrypt'
+import cookieParser from 'cookie-parser'
+import express from 'express'
+import jwt from 'jsonwebtoken'
+import mongoose from 'mongoose'
+import { Event, Festival, User } from './models.js'
+import {
+  assertCompetitionLimit, canAccessEvent, catalogEvents, eventState, hasRole,
+  parsePakistanDate, parsePakistanDateTime, pakistanDateString, RuleError, validateEventInput,
+} from './domain.js'
+
+const app = express()
+const cookieName = 'utf_session'
+const isProduction = process.env.NODE_ENV === 'production'
+const cookieOptions = { httpOnly: true, secure: isProduction || process.env.COOKIE_SECURE === 'true', sameSite: 'strict', path: '/' }
+app.disable('x-powered-by')
+app.use(express.json({ limit: '100kb' }))
+app.use(cookieParser())
+app.use((req, res, next) => {
+  res.set('Cache-Control', 'no-store')
+  next()
+})
+
+function publicUser(user) {
+  return { id: String(user._id), name: user.name, email: user.email, role: user.role, university: user.university, division: user.division }
+}
+
+function publicFestival(festival) {
+  if (!festival) return null
+  return {
+    title: festival.title,
+    firstDate: pakistanDateString(festival.firstDate),
+    clock: festival.clock.toISOString(),
+    datesLocked: festival.datesLocked,
+  }
+}
+
+function serializeEvent(event, clock, withOrganizer = false) {
+  const result = {
+    code: event.code, title: event.title, description: event.description, format: event.format,
+    capacity: event.capacity, fee: event.fee, opening: event.opening.toISOString(),
+    closing: event.closing.toISOString(), published: event.published, state: eventState(event, clock),
+  }
+  if (withOrganizer && event.organizer) result.organizer = publicUser(event.organizer)
+  return result
+}
+
+function fail(res, status, message) { return res.status(status).json({ error: message }) }
+function asyncRoute(handler) { return (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next) }
+function requireAuth(req, res, next) {
+  const token = req.cookies[cookieName]
+  if (!token) return fail(res, 401, 'Please sign in to continue.')
+  try {
+    const payload = jwt.verify(token, process.env.JWT_SECRET)
+    User.findById(payload.sub).then(user => {
+      if (!user) return fail(res, 401, 'Your session is no longer valid. Please sign in again.')
+      req.user = user
+      next()
+    }).catch(next)
+  } catch {
+    return fail(res, 401, 'Your session is invalid. Please sign in again.')
+  }
+}
+function requireRole(...roles) {
+  return (req, res, next) => {
+    if (!hasRole(req.user, roles)) return fail(res, 403, 'Your account does not have permission to perform this action.')
+    next()
+  }
+}
+function setSession(res, user) {
+  const token = jwt.sign({ sub: String(user._id) }, process.env.JWT_SECRET, { expiresIn: '12h' })
+  res.cookie(cookieName, token, { ...cookieOptions, maxAge: 12 * 60 * 60 * 1000 })
+}
+function normalizeEmail(email) {
+  if (typeof email !== 'string' || !email.trim()) throw httpError(400, 'Email is required.')
+  return email.trim().toLowerCase()
+}
+function requireText(value, label) {
+  if (typeof value !== 'string' || !value.trim()) throw httpError(400, `${label} is required.`)
+  return value.trim()
+}
+function normalizeUserError(error) {
+  if (error?.code === 11000) return 'That email address or event code is already in use.'
+  if (error?.name === 'ValidationError') return Object.values(error.errors).map(item => item.message).join(' ')
+  return error.message || 'The request could not be completed.'
+}
+function httpError(status, message) { const error = new Error(message); error.status = status; return error }
+async function getFestival() {
+  const festival = await Festival.findById('festival')
+  if (!festival) throw httpError(503, 'Festival setup is not complete. Run the seed script.')
+  return festival
+}
+function festivalMidnight(firstDate) {
+  const value = new Date(firstDate)
+  return value
+}
+async function scheduleTransaction(action, organizerId = null) {
+  const session = await mongoose.startSession()
+  let result
+  try {
+    await session.withTransaction(async () => {
+      if (organizerId) {
+        const owner = await User.findOneAndUpdate(
+          { _id: organizerId, role: 'Organizer' },
+          { $inc: { competitionRevision: 1 } },
+          { new: true, session },
+        )
+        if (!owner) throw httpError(403, 'Only the owning organizer may manage this event.')
+      }
+      const festival = await Festival.findByIdAndUpdate(
+        'festival', { $inc: { scheduleRevision: 1 } }, { new: true, session },
+      )
+      if (!festival) throw httpError(503, 'Festival setup is not complete. Run the seed script.')
+      result = await action(session, festival)
+    })
+    return result
+  } finally {
+    await session.endSession()
+  }
+}
+
+app.get('/api/health', (req, res) => res.json({ status: 'ok' }))
+app.get('/api/festival', asyncRoute(async (req, res) => res.json({ festival: publicFestival(await getFestival()) })))
+app.get('/api/auth/me', asyncRoute(async (req, res) => {
+  const token = req.cookies[cookieName]
+  if (!token) return res.json({ user: null })
+  try {
+    const payload = jwt.verify(token, process.env.JWT_SECRET)
+    const user = await User.findById(payload.sub)
+    return res.json({ user: user ? publicUser(user) : null })
+  } catch {
+    return res.json({ user: null })
+  }
+}))
+app.post('/api/auth/register', asyncRoute(async (req, res) => {
+  const name = requireText(req.body.name, 'Name')
+  const email = normalizeEmail(req.body.email)
+  const password = requireText(req.body.password, 'Password')
+  const university = requireText(req.body.university, 'University')
+  const division = req.body.division
+  if (password.length < 8) return fail(res, 400, 'Password must be at least 8 characters.')
+  if (!['A', 'B', 'C'].includes(division)) return fail(res, 400, 'Academic division must be A, B or C.')
+  const user = await User.create({ name, email, passwordHash: await bcrypt.hash(password, 12), role: 'Participant', university, division })
+  setSession(res, user)
+  res.status(201).json({ user: publicUser(user) })
+}))
+app.post('/api/auth/login', asyncRoute(async (req, res) => {
+  const email = normalizeEmail(req.body.email)
+  const password = requireText(req.body.password, 'Password')
+  const user = await User.findOne({ email }).select('+passwordHash')
+  if (!user || !(await bcrypt.compare(password, user.passwordHash))) return fail(res, 401, 'Email or password is incorrect.')
+  setSession(res, user)
+  res.json({ user: publicUser(user) })
+}))
+app.post('/api/auth/logout', (req, res) => {
+  res.clearCookie(cookieName, cookieOptions)
+  res.json({ message: 'Signed out.' })
+})
+
+app.get('/api/home', asyncRoute(async (req, res) => {
+  const festival = await getFestival()
+  const events = await Event.find({ published: true }).populate('organizer', 'name')
+  const deadlines = events.filter(event => event.closing > festival.clock)
+    .sort((a, b) => a.closing - b.closing || (a.code < b.code ? 1 : a.code > b.code ? -1 : 0))
+    .slice(0, 3)
+  res.json({
+    totalPublished: events.length,
+    deadlines: deadlines.map(event => serializeEvent(event, festival.clock)),
+  })
+}))
+app.get('/api/events', asyncRoute(async (req, res) => {
+  const festival = await getFestival()
+  const options = {
+    search: String(req.query.search ?? ''), format: String(req.query.format ?? ''),
+    state: String(req.query.state ?? ''), sort: String(req.query.sort ?? 'default'),
+    page: req.query.page, limit: 6,
+  }
+  if (options.format && !['Workshop', 'Competition'].includes(options.format)) return fail(res, 400, 'Format filter is invalid.')
+  if (options.state && !['Open', 'Closed', 'Upcoming'].includes(options.state)) return fail(res, 400, 'State filter is invalid.')
+  if (!['default', 'fee-asc', 'fee-desc', 'closing-asc', 'closing-desc'].includes(options.sort)) return fail(res, 400, 'Sort option is invalid.')
+  const events = await Event.find({ published: true })
+  const result = catalogEvents(events, { ...options, clock: festival.clock })
+  res.json({ ...result, events: result.events.map(event => serializeEvent(event, festival.clock)) })
+}))
+app.get('/api/events/:code', asyncRoute(async (req, res) => {
+  const festival = await getFestival()
+  const event = await Event.findOne({ code: req.params.code }).populate('organizer', 'name email role university division')
+  if (!event) return fail(res, 404, 'Event not found.')
+  const token = req.cookies[cookieName]
+  let user = null
+  if (token) {
+    try {
+      const payload = jwt.verify(token, process.env.JWT_SECRET)
+      user = await User.findById(payload.sub)
+    } catch { user = null }
+  }
+  if (!canAccessEvent(user, event)) return fail(res, 404, 'Event not found.')
+  res.json({ event: serializeEvent(event, festival.clock, true) })
+}))
+
+app.get('/api/participant/dashboard', requireAuth, requireRole('Participant'), asyncRoute(async (req, res) => {
+  const festival = await getFestival()
+  const events = await Event.find({ published: true })
+  res.json({ user: publicUser(req.user), clock: festival.clock.toISOString(), openEvents: events.filter(event => eventState(event, festival.clock) === 'Open').map(event => serializeEvent(event, festival.clock)) })
+}))
+app.patch('/api/participant/profile', requireAuth, requireRole('Participant'), asyncRoute(async (req, res) => {
+  const name = requireText(req.body.name, 'Name')
+  const university = requireText(req.body.university, 'University')
+  const user = await User.findOneAndUpdate({ _id: req.user._id, role: 'Participant' }, { $set: { name, university } }, { new: true, runValidators: true })
+  res.json({ user: publicUser(user) })
+}))
+
+app.get('/api/organizer/dashboard', requireAuth, requireRole('Organizer'), asyncRoute(async (req, res) => {
+  const festival = await getFestival()
+  const events = await Event.find({ organizer: req.user._id })
+  const counts = { Draft: 0, Open: 0, Closed: 0, Upcoming: 0 }
+  for (const event of events) counts[eventState(event, festival.clock)] += 1
+  res.json({ counts, clock: festival.clock.toISOString() })
+}))
+app.get('/api/organizer/events', requireAuth, requireRole('Organizer'), asyncRoute(async (req, res) => {
+  const festival = await getFestival()
+  const search = String(req.query.search ?? '').trim().toLowerCase()
+  const events = await Event.find({ organizer: req.user._id }).sort({ code: 1 })
+  const filtered = events.filter(event => !search || event.title.toLowerCase().includes(search) || event.code.toLowerCase().includes(search))
+  res.json({ events: filtered.map(event => serializeEvent(event, festival.clock)) })
+}))
+app.post('/api/organizer/events', requireAuth, requireRole('Organizer'), asyncRoute(async (req, res) => {
+  const { event, clock } = await scheduleTransaction(async (session, festival) => {
+    const values = validateEventInput(req.body, festivalMidnight(festival.firstDate))
+    const [record] = await Event.create([{ ...values, organizer: req.user._id, published: false }], { session })
+    return { event:record, clock:festival.clock }
+  })
+  res.status(201).json({ event: serializeEvent(event, clock) })
+}))
+app.patch('/api/organizer/events/:code', requireAuth, requireRole('Organizer'), asyncRoute(async (req, res) => {
+  const keys = Object.keys(req.body)
+  const { event, clock } = await scheduleTransaction(async (session, festival) => {
+    const record = await Event.findOne({ code: req.params.code, organizer: req.user._id }).session(session)
+    if (!record) throw httpError(404, 'Event not found.')
+    if (record.published && eventState(record, festival.clock) !== 'Upcoming' && keys.some(key => !['title', 'description'].includes(key))) {
+      throw httpError(400, 'After a published event opens, only Title and Description may be edited.')
+    }
+    const merged = validateEventInput({ ...record.toObject(), ...req.body, code: record.code }, festivalMidnight(festival.firstDate))
+    if (record.published && merged.format === 'Competition') {
+      const others = await Event.find({ organizer: req.user._id, published: true, format: 'Competition', _id: { $ne: record._id } }).session(session)
+      assertCompetitionLimit({ ...merged, _id: record._id, published: true }, others)
+    }
+    Object.assign(record, merged)
+    await record.save({ session })
+    return { event:record, clock:festival.clock }
+  }, req.user._id)
+  res.json({ event: serializeEvent(event, clock) })
+}))
+app.post('/api/organizer/events/:code/publish', requireAuth, requireRole('Organizer'), asyncRoute(async (req, res) => {
+  const { event, clock } = await scheduleTransaction(async (session, festival) => {
+    const record = await Event.findOne({ code: req.params.code, organizer: req.user._id }).session(session)
+    if (!record) throw httpError(404, 'Event not found.')
+    if (record.published) throw httpError(400, 'This event is already published.')
+    if (festival.clock >= record.opening) throw httpError(400, 'An event may be published only before its opening time.')
+    if (record.format === 'Competition') {
+      const others = await Event.find({ organizer: req.user._id, published: true, format: 'Competition' }).session(session)
+      assertCompetitionLimit({ ...record.toObject(), published: true }, others)
+    }
+    record.published = true
+    await record.save({ session })
+    festival.datesLocked = true
+    await festival.save({ session })
+    return { event:record, clock:festival.clock }
+  }, req.user._id)
+  res.json({ event: serializeEvent(event, clock) })
+}))
+app.post('/api/organizer/events/:code/unpublish', requireAuth, requireRole('Organizer'), asyncRoute(async (req, res) => {
+  const { event, clock } = await scheduleTransaction(async (session, festival) => {
+    const record = await Event.findOne({ code: req.params.code, organizer: req.user._id }).session(session)
+    if (!record) throw httpError(404, 'Event not found.')
+    if (!record.published) throw httpError(400, 'This event is already unpublished.')
+    if (festival.clock >= record.opening) throw httpError(400, 'An event may be unpublished only before its opening time.')
+    record.published = false
+    await record.save({ session })
+    return { event:record, clock:festival.clock }
+  }, req.user._id)
+  res.json({ event: serializeEvent(event, clock) })
+}))
+
+app.get('/api/admin/dashboard', requireAuth, requireRole('Admin'), asyncRoute(async (req, res) => {
+  const festival = await getFestival()
+  const [userRows, events] = await Promise.all([
+    User.aggregate([{ $group: { _id: '$role', count: { $sum: 1 } } }]),
+    Event.find({}),
+  ])
+  const userTotals = Object.fromEntries(userRows.map(row => [row._id, row.count]))
+  const eventTotals = { Draft: 0, Open: 0, Closed: 0, Upcoming: 0 }
+  for (const event of events) eventTotals[eventState(event, festival.clock)] += 1
+  res.json({ festival: publicFestival(festival), userTotals, eventTotals })
+}))
+app.patch('/api/admin/festival', requireAuth, requireRole('Admin'), asyncRoute(async (req, res) => {
+  const title = requireText(req.body.title, 'Festival title')
+  const firstDate = parsePakistanDate(req.body.firstDate)
+  const clock = parsePakistanDateTime(req.body.clock, 'Festival clock')
+  const updated = await scheduleTransaction(async (session, festival) => {
+    if (clock < festival.clock) throw httpError(400, 'Festival clock cannot move backwards.')
+    if (festival.datesLocked && firstDate.getTime() !== festival.firstDate.getTime()) throw httpError(400, 'Festival dates are locked after the first event publication.')
+    if (firstDate.getTime() !== festival.firstDate.getTime()) {
+      const events = await Event.find({}).session(session)
+      if (events.some(event => !(event.opening < event.closing && event.closing < firstDate))) {
+        throw httpError(400, 'The date change would invalidate one or more existing events.')
+      }
+    }
+    festival.title = title
+    festival.firstDate = firstDate
+    festival.clock = clock
+    await festival.save({ session })
+    return publicFestival(festival)
+  })
+  res.json({ festival: updated })
+}))
+app.post('/api/admin/festival/advance', requireAuth, requireRole('Admin'), asyncRoute(async (req, res) => {
+  const updated = await scheduleTransaction(async (session, festival) => {
+    festival.clock = new Date(festival.clock.getTime() + 60_000)
+    await festival.save({ session })
+    return publicFestival(festival)
+  })
+  res.json({ festival: updated })
+}))
+app.get('/api/admin/users', requireAuth, requireRole('Admin'), asyncRoute(async (req, res) => {
+  const search = String(req.query.search ?? '').trim()
+  const role = String(req.query.role ?? '')
+  if (role && !['Participant', 'Organizer', 'Judge', 'Admin'].includes(role)) return fail(res, 400, 'Role filter is invalid.')
+  const query = {}
+  if (role) query.role = role
+  if (search) query.$or = [
+    { name: { $regex: escapeRegex(search), $options: 'i' } },
+    { email: { $regex: escapeRegex(search), $options: 'i' } },
+  ]
+  const users = await User.find(query).sort({ name: 1 })
+  res.json({ users: users.map(publicUser) })
+}))
+app.post('/api/admin/users', requireAuth, requireRole('Admin'), asyncRoute(async (req, res) => {
+  const name = requireText(req.body.name, 'Name')
+  const email = normalizeEmail(req.body.email)
+  const password = requireText(req.body.password, 'Password')
+  const role = req.body.role
+  if (!['Organizer', 'Judge'].includes(role)) return fail(res, 400, 'Administrators may create Organizer or Judge accounts only.')
+  if (password.length < 8) return fail(res, 400, 'Password must be at least 8 characters.')
+  const user = await User.create({ name, email, passwordHash: await bcrypt.hash(password, 12), role })
+  res.status(201).json({ user: publicUser(user) })
+}))
+app.get('/api/judge/identity', requireAuth, requireRole('Judge'), (req, res) => res.json({ user: publicUser(req.user) }))
+
+app.use('/api', (req, res) => fail(res, 404, 'API endpoint not found.'))
+app.use((error, req, res, next) => {
+  if (res.headersSent) return next(error)
+  const status = error.status || (error.code === 11000 ? 409 : error.name === 'ValidationError' || error instanceof RuleError ? 400 : 500)
+  if (status >= 500) {
+    console.error(error)
+    return res.status(status).json({ error: 'An unexpected server error occurred.' })
+  }
+  res.status(status).json({ error: normalizeUserError(error) })
+})
+
+function escapeRegex(value) { return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') }
+
+export default app

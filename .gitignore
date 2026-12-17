@@ -1,0 +1,14 @@
+.env
+.env.*
+!.env.example
+node_modules/
+dist/
+public/
+coverage/
+npm-debug.log*
+.vercel/
+credentials/
+credentials.json
+service-account*.json
+*.pem
+*.key
