@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useState } from 'react'
-import { BrowserRouter, Link, Navigate, Route, Routes, useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { BrowserRouter, Link, Navigate, Route, Routes, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import './App.css'
 import { api } from './api.js'
 import { addCalendarDays } from './date.js'
@@ -38,7 +38,14 @@ function Layout() {
   const { user, setUser, festival } = useSession()
   const [menu, setMenu] = useState(false)
   const [logoutError, setLogoutError] = useState('')
+  const location = useLocation()
   const navigate = useNavigate()
+  const goBack = () => {
+    setMenu(false)
+    if (window.history.state?.idx > 0) navigate(-1)
+    else navigate('/')
+  }
+  const showBack = location.pathname !== '/' && !/^\/events\/[^/]+$/.test(location.pathname)
   const logout = async () => {
     setLogoutError('')
     try { await api('/api/auth/logout', { method: 'POST' }); setUser(null); navigate('/') }
@@ -49,6 +56,7 @@ function Layout() {
       <Link to="/" className="brand"><span className="brand-mark">UT</span><span>{festival?.title || 'University Technology Festival'}</span></Link>
       <button className="menu-toggle" onClick={() => setMenu(!menu)} aria-label="Toggle navigation" aria-expanded={menu}>☰</button>
       <nav className={menu ? 'nav open' : 'nav'} aria-label="Main navigation">
+        {showBack && <button type="button" className="btn ghost" onClick={goBack}>← Back</button>}
         <Link to="/">Home</Link><Link to="/events">Events</Link>
         {user ? <>
           {(routes[user.role] || []).map(([label, path]) => <Link key={path} to={path}>{label}</Link>)}
@@ -191,7 +199,11 @@ function SignIn() {
     try { const data = await api('/api/auth/login', { method: 'POST', body: { email: event.currentTarget.email.value, password: event.currentTarget.password.value } }); setUser(data.user); navigate(homeFor(data.user)) }
     catch (e) { setError(e.message) } finally { setBusy(false) }
   }
-  return <AuthPage title="Sign In" subtitle="Sign in to your festival account." onSubmit={submit} busy={busy} error={error} button="Sign In"><label>Email<input name="email" type="email" autoComplete="email" required /></label><label>Password<input name="password" type="password" autoComplete="current-password" required /></label><p className="auth-switch">New participant? <Link to="/register">Register</Link></p></AuthPage>
+  return <AuthPage title="Sign In" subtitle="Sign in to your festival account." onSubmit={submit} busy={busy} error={error} button="Sign In">
+    <label>Email<input name="email" type="email" autoComplete="email" required /></label>
+    <label>Password<input name="password" type="password" autoComplete="current-password" required /></label>
+    <p className="auth-switch">New participant? <Link to="/register">Register</Link></p>
+  </AuthPage>
 }
 
 function Register() {
