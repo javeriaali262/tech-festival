@@ -2,15 +2,10 @@ import { createContext, useContext, useEffect, useState } from 'react'
 import { BrowserRouter, Link, Navigate, Route, Routes, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import './App.css'
 import { api } from './api.js'
+import { hasRoleAccess, homeForRole, navigationByRole } from './access.js'
 import { addCalendarDays } from './date.js'
 
 const Session = createContext(null)
-const routes = {
-  Participant: [['Participant Dashboard', '/participant'], ['My Profile', '/profile']],
-  Organizer: [['Organizer Dashboard', '/organizer'], ['Manage Events', '/manage-events']],
-  Admin: [['Admin Dashboard', '/admin'], ['Users', '/users']],
-  Judge: [['My identity', '/']],
-}
 
 function SessionProvider({ children }) {
   const [user, setUser] = useState(null)
@@ -59,7 +54,7 @@ function Layout() {
         {showBack && <button type="button" className="btn ghost" onClick={goBack}>← Back</button>}
         <Link to="/">Home</Link><Link to="/events">Events</Link>
         {user ? <>
-          {(routes[user.role] || []).map(([label, path]) => <Link key={path} to={path}>{label}</Link>)}
+          {(navigationByRole[user.role] || []).map(([label, path]) => <Link key={path} to={path}>{label}</Link>)}
           {user.role === 'Judge' && <span className="judge-label">Judge</span>}
           <button className="btn ghost" onClick={logout}>Sign Out</button>
         </> : <><Link to="/signin">Sign In</Link><Link className="btn primary" to="/register">Register</Link></>}
@@ -88,18 +83,16 @@ function Guard({ roles, children }) {
   const { user, loading } = useSession()
   if (loading) return <Loading />
   if (!user) return <Navigate to="/signin" replace />
-  if (!roles.includes(user.role)) return <main className="content"><ErrorState title="Access denied" message="Your account does not have permission to view this page." /></main>
+  if (!hasRoleAccess(user, roles)) return <main className="content"><ErrorState title="Access denied" message="Your account does not have permission to view this page." /></main>
   return children
 }
 
 function GuestOnly({ children }) {
   const { user, loading } = useSession()
   if (loading) return <Loading />
-  if (user) return <Navigate to={homeFor(user)} replace />
+  if (user) return <Navigate to={homeForRole(user.role)} replace />
   return children
 }
-
-function homeFor(user) { return ({ Participant:'/participant', Organizer:'/organizer', Admin:'/admin', Judge:'/' })[user.role] || '/' }
 
 function Home() {
   const { festival, user, bootstrapError } = useSession()
@@ -196,7 +189,7 @@ function SignIn() {
   const [busy, setBusy] = useState(false)
   async function submit(event) {
     event.preventDefault(); setBusy(true); setError('')
-    try { const data = await api('/api/auth/login', { method: 'POST', body: { email: event.currentTarget.email.value, password: event.currentTarget.password.value } }); setUser(data.user); navigate(homeFor(data.user)) }
+    try { const data = await api('/api/auth/login', { method: 'POST', body: { email: event.currentTarget.email.value, password: event.currentTarget.password.value } }); setUser(data.user); navigate(homeForRole(data.user.role)) }
     catch (e) { setError(e.message) } finally { setBusy(false) }
   }
   return <AuthPage title="Sign In" subtitle="Sign in to your festival account." onSubmit={submit} busy={busy} error={error} button="Sign In">

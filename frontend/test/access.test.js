@@ -1,0 +1,23 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { hasRoleAccess, homeForRole, navigationByRole } from '../src/access.js'
+
+const expectedRoutes = {
+  Participant: [['Participant Dashboard', '/participant'], ['My Profile', '/profile']],
+  Organizer: [['Organizer Dashboard', '/organizer'], ['Manage Events', '/manage-events']],
+  Admin: [['Admin Dashboard', '/admin'], ['Users', '/users']],
+  Judge: [['My identity', '/']],
+}
+
+test('each role sees only its own dashboard links and receives its matching landing page', () => {
+  for (const [role, routes] of Object.entries(expectedRoutes)) {
+    assert.deepEqual(navigationByRole[role], routes)
+    assert.equal(homeForRole(role), routes[0][1])
+    for (const otherRole of Object.keys(expectedRoutes)) {
+      assert.equal(hasRoleAccess({ role }, [otherRole]), role === otherRole)
+    }
+  }
+  assert.deepEqual(navigationByRole.Unknown, undefined)
+  assert.equal(homeForRole('Unknown'), '/')
+  assert.equal(hasRoleAccess(null, ['Admin']), false)
+})

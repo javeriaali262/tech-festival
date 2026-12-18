@@ -49,12 +49,19 @@ The build is generated in root `public/`. `npm start` starts only the API and ex
 
 ## Deployment
 
-### Render API
+### Vercel-only deployment
 
-Connect the private GitHub repository to Render using the root `render.yaml` blueprint. Keep the service root at the repository root. The blueprint installs production dependencies, starts the API, and checks `/api/health`. Add the secret values from `.env.example` in Render's environment settings; keep `NODE_ENV=production` and `COOKIE_SECURE=true`.
+The repository root is the Vercel project root. The root `src/index.js` exports the Express app as a Vercel Function and connects to MongoDB Atlas; `npm run build` creates the React site in `public/`. `vercel.json` serves that build and rewrites non-API paths to `index.html`, so refreshing any React Router URL works while `/api/*` stays on the same deployment.
 
-### Vercel frontend
+1. In MongoDB Atlas, allow connections from Vercel. If your Vercel plan does not provide static outbound IPs, Atlas may require `0.0.0.0/0`; use a dedicated database user with a strong password and grant it access only to `festival_p26`.
+2. In Vercel, import the private GitHub repository and select the repository root as the project root. Keep the build command `npm run build` and output directory `public` (both are configured in `vercel.json`).
+3. Add these environment variables to the Vercel project for Production:
+   - `MONGODB_URI` — the Atlas connection string with database `festival_p26`.
+   - `JWT_SECRET` — a random secret of at least 32 characters.
+   - `COOKIE_SECURE` — `true`.
+   Vercel sets `NODE_ENV=production` automatically. Do not copy `.env` into the repository or deployment files.
+4. Deploy the `main` branch. After deployment, open the Vercel HTTPS URL, sign in, and verify `/api/health` returns `{"status":"ok"}`. Subsequent pushes to `main` deploy automatically.
 
-Import the same repository into Vercel with the repository root as the project root. Use `npm run build` as the build command and `public` as the output directory. `vercel.json` forwards `/api/*` to the Render API before applying the SPA fallback, so browser authentication remains same-origin. If Render assigns a different service URL, update the API rewrite destination to that exact HTTPS URL before deploying Vercel.
+If Atlas has not been seeded yet, set the seed account variables from `.env.example` in a local `.env`, then run `npm run seed` from the project root before deploying. Keep those credentials private.
 
 For either host, never add `.env`, passwords, tokens, or database credentials to Git. The root `.gitignore` excludes environment files, generated output, dependency folders, and common credentials files.
