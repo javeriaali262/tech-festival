@@ -9,8 +9,9 @@ test('Vercel builds the SPA and leaves API requests on the Express deployment', 
   assert.equal(config.buildCommand, 'npm run build')
   assert.equal(config.outputDirectory, 'public')
   assert.deepEqual(config.rewrites, [
+    { source: '/api/:path*', destination: '/api/gateway?__path=/api/:path*' },
     { source: '/:path((?!api/).*)', destination: '/index.html' },
   ])
   assert.match(await readFile(new URL('src/index.js', root), 'utf8'), /export default app/)
-  assert.match(await readFile(new URL('api/[...path].js', root), 'utf8'), /export \{ default \} from '\.\.\/src\/index\.js'/)
+  assert.match(await readFile(new URL('api/gateway.js', root), 'utf8'), /routeVercelApiRequest/)
 })
