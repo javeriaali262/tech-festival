@@ -1,23 +1,21 @@
 import 'dotenv/config'
 import bcrypt from 'bcrypt'
 import mongoose from 'mongoose'
+import { resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { Event, Festival, User } from '../src/models.js'
 import { parsePakistanDate, parsePakistanDateTime } from '../src/domain.js'
 
 const required = [
   'MONGODB_URI', 'ADMIN_EMAIL', 'ADMIN_PASSWORD', 'ORGANIZER_ONE_EMAIL',
   'ORGANIZER_ONE_PASSWORD', 'ORGANIZER_TWO_EMAIL', 'ORGANIZER_TWO_PASSWORD',
+  'PARTICIPANT_A_EMAIL', 'PARTICIPANT_A_PASSWORD',
+  'PARTICIPANT_B_EMAIL', 'PARTICIPANT_B_PASSWORD',
+  'PARTICIPANT_C_EMAIL', 'PARTICIPANT_C_PASSWORD',
 ]
-for (const key of required) if (!process.env[key]) throw new Error(`${key} is required to seed the festival.`)
 
 const firstDate = parsePakistanDate('2027-01-15')
 const festivalClock = parsePakistanDateTime('2027-01-07T09:00', 'Festival clock')
-const users = [
-  { key:'admin', name:process.env.ADMIN_NAME || 'Festival Administrator', email:process.env.ADMIN_EMAIL, password:process.env.ADMIN_PASSWORD, role:'Admin' },
-  { key:'organizer1', name:process.env.ORGANIZER_ONE_NAME || 'Dr. Ayesha Khan', email:process.env.ORGANIZER_ONE_EMAIL, password:process.env.ORGANIZER_ONE_PASSWORD, role:'Organizer' },
-  { key:'organizer2', name:process.env.ORGANIZER_TWO_NAME || 'Prof. Bilal Hussain', email:process.env.ORGANIZER_TWO_EMAIL, password:process.env.ORGANIZER_TWO_PASSWORD, role:'Organizer' },
-]
-for (const user of users) if (user.password.length < 8) throw new Error(`${user.key} password must have at least 8 characters.`)
 
 const eventSeeds = [
   { code:'DEVOPS1', title:'DevOps Relay', description:'A team relay covering source control, deployment pipelines and production monitoring.', format:'Competition', capacity:12, fee:2000, opening:'2027-01-06T09:00', closing:'2027-01-06T11:00', organizer:'organizer1' },
@@ -29,32 +27,62 @@ const eventSeeds = [
   { code:'DATA1', title:'Data Visualisation Sprint', description:'Turn a dataset into a concise, compelling visual story.', format:'Competition', capacity:16, fee:1200, opening:'2027-01-14T16:00', closing:'2027-01-14T18:00', organizer:'organizer2' },
 ]
 
-await mongoose.connect(process.env.MONGODB_URI)
-try {
-  const savedUsers = {}
-  for (const seed of users) {
-    const email = seed.email.trim().toLowerCase()
-    const passwordHash = await bcrypt.hash(seed.password, 12)
-    const user = await User.findOneAndUpdate(
-      { email },
-      { $set: { name:seed.name, email, passwordHash, role:seed.role, university:'University Technology Festival' } },
-      { new:true, upsert:true, runValidators:true, setDefaultsOnInsert:true },
-    )
-    savedUsers[seed.key] = user
+export async function seed(env = process.env) {
+  for (const key of required) if (!env[key]) throw new Error(`${key} is required to seed the festival.`)
+  const users = [
+    { key:'admin', name:env.ADMIN_NAME || 'Festival Administrator', email:env.ADMIN_EMAIL, password:env.ADMIN_PASSWORD, role:'Admin' },
+    { key:'organizer1', name:env.ORGANIZER_ONE_NAME || 'Dr. Ayesha Khan', email:env.ORGANIZER_ONE_EMAIL, password:env.ORGANIZER_ONE_PASSWORD, role:'Organizer' },
+    { key:'organizer2', name:env.ORGANIZER_TWO_NAME || 'Prof. Bilal Hussain', email:env.ORGANIZER_TWO_EMAIL, password:env.ORGANIZER_TWO_PASSWORD, role:'Organizer' },
+    { key:'participantA', name:env.PARTICIPANT_A_NAME || 'Participant A (Test Login)', email:env.PARTICIPANT_A_EMAIL, password:env.PARTICIPANT_A_PASSWORD, role:'Participant', division:'A' },
+    { key:'participantB', name:env.PARTICIPANT_B_NAME || 'Participant B', email:env.PARTICIPANT_B_EMAIL, password:env.PARTICIPANT_B_PASSWORD, role:'Participant', division:'B' },
+    { key:'participantC', name:env.PARTICIPANT_C_NAME || 'Participant C', email:env.PARTICIPANT_C_EMAIL, password:env.PARTICIPANT_C_PASSWORD, role:'Participant', division:'C' },
+  ]
+  for (const user of users) {
+    if (user.password.length < 8) throw new Error(`${user.key} password must have at least 8 characters.`)
   }
-  await Festival.findByIdAndUpdate('festival', {
-    $setOnInsert: { title:'University Technology Festival', firstDate, clock:festivalClock, datesLocked:true },
-  }, { upsert:true, new:true, runValidators:true })
+  const emails = users.map(user => user.email.trim().toLowerCase())
+  if (new Set(emails).size !== emails.length) {
+    throw new Error('Seed account email addresses must be unique.')
+  }
 
-  for (const seed of eventSeeds) {
-    const { organizer, opening, closing, ...event } = seed
-    await Event.findOneAndUpdate(
-      { code:event.code },
-      { $setOnInsert: { ...event, organizer:savedUsers[organizer]._id, opening:parsePakistanDateTime(opening,'Opening'), closing:parsePakistanDateTime(closing,'Closing'), published:true } },
-      { upsert:true, new:true, runValidators:true, setDefaultsOnInsert:true },
-    )
+  await mongoose.connect(env.MONGODB_URI)
+  try {
+    const savedUsers = {}
+    for (const userSeed of users) {
+      const email = userSeed.email.trim().toLowerCase()
+      const passwordHash = await bcrypt.hash(userSeed.password, 12)
+      const user = await User.findOneAndUpdate(
+        { email },
+        { $set: {
+          name:userSeed.name,
+          email,
+          passwordHash,
+          role:userSeed.role,
+          division:userSeed.division,
+          university:'University Technology Festival',
+        } },
+        { new:true, upsert:true, runValidators:true, setDefaultsOnInsert:true },
+      )
+      savedUsers[userSeed.key] = user
+    }
+    await Festival.findByIdAndUpdate('festival', {
+      $setOnInsert: { title:'University Technology Festival', firstDate, clock:festivalClock, datesLocked:true },
+    }, { upsert:true, new:true, runValidators:true })
+
+    for (const seedEvent of eventSeeds) {
+      const { organizer, opening, closing, ...event } = seedEvent
+      await Event.findOneAndUpdate(
+        { code:event.code },
+        { $setOnInsert: { ...event, organizer:savedUsers[organizer]._id, opening:parsePakistanDateTime(opening,'Opening'), closing:parsePakistanDateTime(closing,'Closing'), published:true } },
+        { upsert:true, new:true, runValidators:true, setDefaultsOnInsert:true },
+      )
+    }
+    console.log(`Seed complete: ${users.length} accounts and ${eventSeeds.length} published events.`)
+  } finally {
+    await mongoose.disconnect()
   }
-  console.log(`Seed complete: ${users.length} accounts and ${eventSeeds.length} published events.`)
-} finally {
-  await mongoose.disconnect()
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await seed()
 }

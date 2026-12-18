@@ -3,8 +3,19 @@ import assert from 'node:assert/strict'
 import { hasRoleAccess, homeForRole, navigationByRole } from '../src/access.js'
 
 const expectedRoutes = {
-  Participant: [['Participant Dashboard', '/participant'], ['My Profile', '/profile']],
-  Organizer: [['Organizer Dashboard', '/organizer'], ['Manage Events', '/manage-events']],
+  Participant: [
+    ['Participant Dashboard', '/participant'],
+    ['My Entries', '/participant/entries'],
+    ['My Teams', '/participant/teams'],
+    ['Invitations', '/participant/invitations'],
+    ['Notices', '/participant/notices'],
+    ['My Profile', '/profile'],
+  ],
+  Organizer: [
+    ['Organizer Dashboard', '/organizer'],
+    ['Manage Events', '/manage-events'],
+    ['Event Registrations', '/organizer/registrations'],
+  ],
   Admin: [['Admin Dashboard', '/admin'], ['Users', '/users']],
   Judge: [['My identity', '/']],
 }

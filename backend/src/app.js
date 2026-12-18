@@ -8,6 +8,18 @@ import {
   assertCompetitionLimit, canAccessEvent, catalogEvents, eventState, hasRole,
   parsePakistanDate, parsePakistanDateTime, pakistanDateString, RuleError, validateEventInput,
 } from './domain.js'
+import {
+  getEventParticipation, getOrganizerEventRegistrations, listParticipantEntries, registerEntry,
+  serializeEntry, withdrawEntry,
+} from './registrationService.js'
+import {
+  createTeam, getTeamView, inviteToTeam, leaveTeam, listParticipantTeams,
+  listParticipantInvitations, respondToInvitation, revokeInvitation, transferCaptaincy,
+} from './teamService.js'
+import { processClosingsBetween } from './clockService.js'
+import {
+  countUnreadNotices, listNotices, markAllNoticesRead, markNoticeRead,
+} from './noticeService.js'
 
 const app = express()
 const cookieName = 'utf_session'
@@ -59,6 +71,21 @@ function requireAuth(req, res, next) {
     }).catch(next)
   } catch {
     return fail(res, 401, 'Your session is invalid. Please sign in again.')
+  }
+  async function optionalUser(req) {
+    const token = req.cookies[cookieName]
+    if (!token) return null
+    let payload
+    try {
+      payload = jwt.verify(token, process.env.JWT_SECRET)
+    } catch {
+      return null
+    }
+    return User.findById(payload.sub)
+  }
+  async function optionalParticipant(req) {
+    const user = await optionalUser(req)
+    return user?.role === 'Participant' ? user : null
   }
 }
 function requireRole(...roles) {
@@ -180,28 +207,110 @@ app.get('/api/events', asyncRoute(async (req, res) => {
   if (!['default', 'fee-asc', 'fee-desc', 'closing-asc', 'closing-desc'].includes(options.sort)) return fail(res, 400, 'Sort option is invalid.')
   const events = await Event.find({ published: true })
   const result = catalogEvents(events, { ...options, clock: festival.clock })
-  res.json({ ...result, events: result.events.map(event => serializeEvent(event, festival.clock)) })
+  const participant = await optionalParticipant(req)
+  const participation = await getEventParticipation(result.events, participant?._id)
+  res.json({
+    ...result,
+    events: result.events.map(event => ({
+      ...serializeEvent(event, festival.clock),
+      ...participation.get(String(event._id)),
+    })),
+  })
 }))
 app.get('/api/events/:code', asyncRoute(async (req, res) => {
   const festival = await getFestival()
   const event = await Event.findOne({ code: req.params.code }).populate('organizer', 'name')
   if (!event) return fail(res, 404, 'Event not found.')
-  const token = req.cookies[cookieName]
-  let user = null
-  if (token) {
-    try {
-      const payload = jwt.verify(token, process.env.JWT_SECRET)
-      user = await User.findById(payload.sub)
-    } catch { user = null }
-  }
+  const user = await optionalUser(req)
   if (!canAccessEvent(user, event)) return fail(res, 404, 'Event not found.')
-  res.json({ event: serializeEvent(event, festival.clock, true) })
+  const participationMap = await getEventParticipation(
+    [event], user?.role === 'Participant' ? user._id : null,
+  )
+  const participation = participationMap.get(String(event._id))
+  res.json({ event: { ...serializeEvent(event, festival.clock, true), ...participation } })
+}))
+app.post('/api/events/:code/entries', requireAuth, requireRole('Participant'), asyncRoute(async (req, res) => {
+  const result = await registerEntry({
+    code: req.params.code,
+    actor: req.user,
+    teamId: req.body?.teamId,
+  })
+  res.status(result.duplicate ? 200 : 201).json({
+    entry: serializeEntry(result.entry, result.event),
+    duplicate: result.duplicate,
+  })
+}))
+app.post('/api/events/:code/teams', requireAuth, requireRole('Participant'), asyncRoute(async (req, res) => {
+  const result = await createTeam({
+    code: req.params.code,
+    actor: req.user,
+    name: req.body?.name,
+  })
+  res.status(201).json({ team: await getTeamView(result.team._id, req.user._id) })
 }))
 
 app.get('/api/participant/dashboard', requireAuth, requireRole('Participant'), asyncRoute(async (req, res) => {
   const festival = await getFestival()
   const events = await Event.find({ published: true })
   res.json({ user: publicUser(req.user), clock: festival.clock.toISOString(), openEvents: events.filter(event => eventState(event, festival.clock) === 'Open').map(event => serializeEvent(event, festival.clock)) })
+}))
+app.get('/api/participant/entries', requireAuth, requireRole('Participant'), asyncRoute(async (req, res) => {
+  res.json({ entries: await listParticipantEntries(req.user._id) })
+}))
+app.get('/api/participant/teams', requireAuth, requireRole('Participant'), asyncRoute(async (req, res) => {
+  res.json(await listParticipantTeams(req.user._id))
+}))
+app.get('/api/participant/invitations', requireAuth, requireRole('Participant'), asyncRoute(async (req, res) => {
+  res.json(await listParticipantInvitations(req.user._id))
+}))
+app.get('/api/participant/teams/:id', requireAuth, requireRole('Participant'), asyncRoute(async (req, res) => {
+  res.json({ team: await getTeamView(req.params.id, req.user._id) })
+}))
+app.post('/api/participant/teams/:id/invitations', requireAuth, requireRole('Participant'), asyncRoute(async (req, res) => {
+  const result = await inviteToTeam({
+    teamId: req.params.id,
+    actor: req.user,
+    email: req.body?.email,
+  })
+  res.status(result.duplicate ? 200 : 201).json({
+    invitation: { id: String(result.invitation._id), outcome: result.invitation.outcome },
+    duplicate: result.duplicate,
+  })
+}))
+app.post('/api/participant/invitations/:id/revoke', requireAuth, requireRole('Participant'), asyncRoute(async (req, res) => {
+  const result = await revokeInvitation({ invitationId: req.params.id, actor: req.user })
+  res.json({ changed: result.changed, outcome: result.invitation.outcome })
+}))
+app.post('/api/participant/invitations/:id/respond', requireAuth, requireRole('Participant'), asyncRoute(async (req, res) => {
+  const result = await respondToInvitation({
+    invitationId: req.params.id,
+    actor: req.user,
+    outcome: req.body?.outcome,
+  })
+  res.json({ changed: result.changed, outcome: result.invitation.outcome })
+}))
+app.post('/api/participant/teams/:id/leave', requireAuth, requireRole('Participant'), asyncRoute(async (req, res) => {
+  const result = await leaveTeam({ teamId: req.params.id, actor: req.user })
+  res.json({ left: true, teamId: String(result.team._id) })
+}))
+app.post('/api/participant/teams/:id/transfer-captaincy', requireAuth, requireRole('Participant'), asyncRoute(async (req, res) => {
+  const result = await transferCaptaincy({
+    teamId: req.params.id,
+    actor: req.user,
+    captainId: req.body?.captainId,
+  })
+  res.json({ team: await getTeamView(result.team._id, req.user._id) })
+}))
+app.post('/api/entries/:id/withdraw', requireAuth, asyncRoute(async (req, res) => {
+  const result = await withdrawEntry({
+    id: req.params.id,
+    actor: req.user,
+    reason: req.body?.reason,
+  })
+  res.json({
+    entry: serializeEntry(result.entry, result.event),
+    changed: result.changed,
+  })
 }))
 app.patch('/api/participant/profile', requireAuth, requireRole('Participant'), asyncRoute(async (req, res) => {
   const name = requireText(req.body.name, 'Name')
@@ -223,6 +332,20 @@ app.get('/api/organizer/events', requireAuth, requireRole('Organizer'), asyncRou
   const events = await Event.find({ organizer: req.user._id }).sort({ code: 1 })
   const filtered = events.filter(event => !search || event.title.toLowerCase().includes(search) || event.code.toLowerCase().includes(search))
   res.json({ events: filtered.map(event => serializeEvent(event, festival.clock)) })
+}))
+app.get('/api/organizer/registrations', requireAuth, requireRole('Organizer'), asyncRoute(async (req, res) => {
+  const festival = await getFestival()
+  const events = await Event.find({ organizer: req.user._id }).sort({ code: 1 })
+  const participation = await getEventParticipation(events)
+  res.json({
+    events: events.map(event => ({
+      ...serializeEvent(event, festival.clock),
+      ...participation.get(String(event._id)),
+    })),
+  })
+}))
+app.get('/api/organizer/registrations/:code', requireAuth, requireRole('Organizer'), asyncRoute(async (req, res) => {
+  res.json(await getOrganizerEventRegistrations(req.params.code, req.user._id))
 }))
 app.post('/api/organizer/events', requireAuth, requireRole('Organizer'), asyncRoute(async (req, res) => {
   const { event, clock } = await scheduleTransaction(async (session, festival) => {
@@ -315,6 +438,7 @@ app.post('/api/admin/festival/clock', requireAuth, requireRole('Admin'), asyncRo
   const clock = parsePakistanDateTime(req.body.clock, 'Festival clock')
   const updated = await scheduleTransaction(async (session, festival) => {
     if (clock <= festival.clock) throw httpError(400, 'Festival clock must be later than the current stored clock.')
+    await processClosingsBetween(festival.clock, clock, session)
     festival.clock = clock
     await festival.save({ session })
     return publicFestival(festival)
@@ -345,6 +469,18 @@ app.post('/api/admin/users', requireAuth, requireRole('Admin'), asyncRoute(async
   res.status(201).json({ user: publicUser(user) })
 }))
 app.get('/api/judge/identity', requireAuth, requireRole('Judge'), (req, res) => res.json({ user: publicUser(req.user) }))
+app.get('/api/notices', requireAuth, asyncRoute(async (req, res) => {
+  res.json({ notices: await listNotices(req.user._id) })
+}))
+app.get('/api/notices/unread-count', requireAuth, asyncRoute(async (req, res) => {
+  res.json({ unreadCount: await countUnreadNotices(req.user._id) })
+}))
+app.patch('/api/notices/read-all', requireAuth, asyncRoute(async (req, res) => {
+  res.json({ markedRead: await markAllNoticesRead(req.user._id) })
+}))
+app.patch('/api/notices/:id/read', requireAuth, asyncRoute(async (req, res) => {
+  res.json({ notice: await markNoticeRead(req.params.id, req.user._id) })
+}))
 
 app.use('/api', (req, res) => fail(res, 404, 'API endpoint not found.'))
 app.use((error, req, res, next) => {

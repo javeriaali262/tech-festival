@@ -4,7 +4,7 @@ import bcrypt from 'bcrypt'
 import mongoose from 'mongoose'
 
 process.env.NODE_ENV = 'test'
-process.env.JWT_SECRET = 'test-only-secret-that-is-at-least-thirty-two-characters'
+process.env.JWT_SECRET = `test-only-${'x'.repeat(40)}`
 
 const [{ default: app }, { Event, Festival, User }] = await Promise.all([
   import('../src/app.js'),
@@ -22,7 +22,7 @@ test('login cookies expose only the matching role endpoints and sign out clears 
     university: 'Test University',
     division: 'A',
   }))
-  const password = 'test-password'
+  const password = `test-${'x'.repeat(12)}`
   const passwordHash = await bcrypt.hash(password, 4)
   records.forEach(record => { record.passwordHash = passwordHash })
 
@@ -48,7 +48,11 @@ test('login cookies expose only the matching role endpoints and sign out clears 
   })
   User.findById = async id => records.find(record => record._id === String(id)) || null
   User.aggregate = async () => roles.map(role => ({ _id: role, count: 1 }))
-  Event.find = async () => []
+  Event.find = () => ({
+    sort() { return this },
+    session() { return this },
+    then(resolve, reject) { return Promise.resolve([]).then(resolve, reject) },
+  })
   Festival.findById = async () => testFestival
   Festival.findByIdAndUpdate = async () => testFestival
   mongoose.startSession = async () => ({

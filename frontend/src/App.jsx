@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useState } from 'react'
 import { BrowserRouter, Link, Navigate, Route, Routes, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import './App.css'
 import { api } from './api.js'
@@ -12,6 +12,7 @@ function SessionProvider({ children }) {
   const [loading, setLoading] = useState(true)
   const [festival, setFestival] = useState(null)
   const [bootstrapError, setBootstrapError] = useState('')
+  const [unreadNoticeCount, setUnreadNoticeCount] = useState(0)
   useEffect(() => {
     Promise.all([
       api('/api/auth/me').catch(error => ({ user:null, error })),
@@ -24,17 +25,32 @@ function SessionProvider({ children }) {
     })
       .finally(() => setLoading(false))
   }, [])
-  return <Session.Provider value={{ user, setUser, loading, festival, setFestival, bootstrapError }}>{children}</Session.Provider>
+  return <Session.Provider value={{ user, setUser, loading, festival, setFestival, bootstrapError, unreadNoticeCount, setUnreadNoticeCount }}>{children}</Session.Provider>
 }
-
 function useSession() { return useContext(Session) }
 
 function Layout() {
-  const { user, setUser, festival } = useSession()
+  const { user, setUser, festival, unreadNoticeCount, setUnreadNoticeCount } = useSession()
   const [menu, setMenu] = useState(false)
   const [logoutError, setLogoutError] = useState('')
+  const [noticeCountError, setNoticeCountError] = useState('')
   const location = useLocation()
   const navigate = useNavigate()
+  useEffect(() => {
+    if (user?.role !== 'Participant') return
+    let active = true
+    api('/api/notices/unread-count')
+      .then(result => {
+        if (active) {
+          setUnreadNoticeCount(result.unreadCount)
+          setNoticeCountError('')
+        }
+      })
+      .catch(error => {
+        if (active) setNoticeCountError(error.message)
+      })
+    return () => { active = false }
+  }, [location.pathname, user, setUnreadNoticeCount])
   const goBack = () => {
     setMenu(false)
     if (window.history.state?.idx > 0) navigate(-1)
@@ -50,17 +66,18 @@ function Layout() {
     <header className="topbar">
       <Link to="/" className="brand"><span className="brand-mark">UT</span><span>{festival?.title || 'University Technology Festival'}</span></Link>
       <button className="menu-toggle" onClick={() => setMenu(!menu)} aria-label="Toggle navigation" aria-expanded={menu}>☰</button>
-      <nav className={menu ? 'nav open' : 'nav'} aria-label="Main navigation">
+      <nav className={menu ? 'nav open' : 'nav'} aria-label="Main navigation" onClick={event => { if (event.target.closest('a')) setMenu(false) }}>
         {showBack && <button type="button" className="btn ghost" onClick={goBack}>← Back</button>}
         <Link to="/">Home</Link><Link to="/events">Events</Link>
         {user ? <>
-          {(navigationByRole[user.role] || []).map(([label, path]) => <Link key={path} to={path}>{label}</Link>)}
+          {(navigationByRole[user.role] || []).map(([label, path]) => <Link key={path} to={path}>{label}{path === '/participant/notices' && unreadNoticeCount > 0 && <span className="nav-notice-count" aria-label={`${unreadNoticeCount} unread notices`}>{unreadNoticeCount}</span>}</Link>)}
           {user.role === 'Judge' && <span className="judge-label">Judge</span>}
           <button className="btn ghost" onClick={logout}>Sign Out</button>
         </> : <><Link to="/signin">Sign In</Link><Link className="btn primary" to="/register">Register</Link></>}
       </nav>
     </header>
     {logoutError && <div className="nav-error" role="alert">{logoutError}</div>}
+    {noticeCountError && user?.role === 'Participant' && <div className="nav-error" role="alert">Unread notices could not be loaded: {noticeCountError}</div>}
     <Routes>
       <Route path="/" element={<Home />} />
       <Route path="/events" element={<Events />} />
@@ -68,9 +85,16 @@ function Layout() {
       <Route path="/signin" element={<GuestOnly><SignIn /></GuestOnly>} />
       <Route path="/register" element={<GuestOnly><Register /></GuestOnly>} />
       <Route path="/participant" element={<Guard roles={['Participant']}><ParticipantDashboard /></Guard>} />
+      <Route path="/participant/entries" element={<Guard roles={['Participant']}><MyEntries /></Guard>} />
+      <Route path="/participant/teams" element={<Guard roles={['Participant']}><MyTeams /></Guard>} />
+      <Route path="/participant/invitations" element={<Guard roles={['Participant']}><Invitations /></Guard>} />
+      <Route path="/participant/notices" element={<Guard roles={['Participant']}><NoticesPage /></Guard>} />
+      <Route path="/teams/:id" element={<Guard roles={['Participant']}><TeamDetails /></Guard>} />
       <Route path="/profile" element={<Guard roles={['Participant']}><Profile /></Guard>} />
       <Route path="/organizer" element={<Guard roles={['Organizer']}><OrganizerDashboard /></Guard>} />
       <Route path="/manage-events" element={<Guard roles={['Organizer']}><ManageEvents /></Guard>} />
+      <Route path="/organizer/registrations" element={<Guard roles={['Organizer']}><OrganizerRegistrations /></Guard>} />
+      <Route path="/organizer/registrations/:code" element={<Guard roles={['Organizer']}><OrganizerEventRegistrations /></Guard>} />
       <Route path="/admin" element={<Guard roles={['Admin']}><AdminDashboard /></Guard>} />
       <Route path="/users" element={<Guard roles={['Admin']}><Users /></Guard>} />
       <Route path="*" element={<NotFound />} />
@@ -157,12 +181,27 @@ function Events() {
 }
 
 function EventCard({ event }) {
-  return <Link className="event-card" to={`/events/${event.code}`}><div className="event-card-top"><span className="code">{event.code}</span><StateBadge state={event.state} /></div><h2>{event.title}</h2><p className="event-type">{event.format}</p><div className="event-summary"><span><small>ENTRY FEE</small><b>PKR {Number(event.fee).toLocaleString('en-PK')}</b></span><span><small>CLOSES · PKT</small><b>{formatDateTime(event.closing)}</b></span></div><span className="card-link">Event Details <span>→</span></span></Link>
+  return <Link className="event-card" to={`/events/${event.code}`}><div className="event-card-top"><span className="code">{event.code}</span><StateBadge state={event.state} /></div><h2>{event.title}</h2><p className="event-type">{event.format}</p><div className="event-stats"><span>{event.vacancies} vacancies</span><span>{event.queueSize} waiting</span>{event.myStatus && <b>My status: {event.myStatus}</b>}</div><div className="event-summary"><span><small>ENTRY FEE</small><b>PKR {Number(event.fee).toLocaleString('en-PK')}</b></span><span><small>CLOSES · PKT</small><b>{formatDateTime(event.closing)}</b></span></div><span className="card-link">Event Details <span>→</span></span></Link>
 }
 
 function EventDetails() {
   const { code } = useParams()
+  const [searchParams] = useSearchParams()
+  const { user } = useSession()
   const [response, setResponse] = useState(null)
+  const [teamSelection, setTeamSelection] = useState(null)
+  const [teamOptions, setTeamOptions] = useState([])
+  const [teamName, setTeamName] = useState('')
+  const [createdTeamId, setCreatedTeamId] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [withdrawBusy, setWithdrawBusy] = useState(false)
+  const [teamBusy, setTeamBusy] = useState(false)
+  const [entryError, setEntryError] = useState('')
+  const [entryNotice, setEntryNotice] = useState('')
+  const [teamError, setTeamError] = useState('')
+  const [withdrawError, setWithdrawError] = useState('')
+  const selectedTeamId = searchParams.get('teamId') || ''
+  const teamId = teamSelection?.code === code ? teamSelection.value : selectedTeamId
   useEffect(() => {
     let active = true
     api(`/api/events/${encodeURIComponent(code)}`).then(data => {
@@ -172,14 +211,95 @@ function EventDetails() {
     })
     return () => { active = false }
   }, [code])
+  useEffect(() => {
+    if (user?.role !== 'Participant') return
+    let active = true
+    api('/api/participant/teams')
+      .then(result => { if (active) setTeamOptions(result.teams) })
+      .catch(error => { if (active) setTeamError(error.message) })
+    return () => { active = false }
+  }, [user])
+  async function refreshEvent() {
+    const result = await api(`/api/events/${encodeURIComponent(code)}`)
+    setResponse({ code, event: result.event, error: '' })
+  }
   const current = response?.code === code
   const event = current ? response.event : null
   const error = current ? response.error : ''
+  async function submitEntry(submission) {
+    submission.preventDefault()
+    setBusy(true)
+    setEntryError('')
+    setEntryNotice('')
+    try {
+      const result = await api(`/api/events/${encodeURIComponent(code)}/entries`, {
+        method: 'POST',
+        body: event.format === 'Competition' ? { teamId } : {},
+      })
+      if (result.duplicate) setEntryNotice(`You already have an active ${result.entry.status.toLowerCase()} entry for this event.`)
+      else setEntryNotice(result.entry.status === 'Confirmed' ? 'Your entry is confirmed.' : 'You have been added to the waiting list.')
+      await refreshEvent()
+    } catch (requestError) {
+      setEntryError(requestError.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  async function withdrawEventEntry() {
+    setWithdrawBusy(true)
+    setWithdrawError('')
+    try {
+      await api(`/api/entries/${encodeURIComponent(event.myEntryId)}/withdraw`, { method: 'POST', body: {} })
+      await refreshEvent()
+    } catch (requestError) {
+      setWithdrawError(requestError.message)
+    } finally {
+      setWithdrawBusy(false)
+    }
+  }
+  async function submitTeam(submission) {
+    submission.preventDefault()
+    setTeamBusy(true)
+    setTeamError('')
+    try {
+      const result = await api(`/api/events/${encodeURIComponent(code)}/teams`, {
+        method: 'POST',
+        body: { name: teamName },
+      })
+      setCreatedTeamId(result.team.id)
+      setTeamSelection({ code, value: result.team.id })
+      setTeamName('')
+      setTeamOptions((await api('/api/participant/teams')).teams)
+    } catch (requestError) {
+      setTeamError(requestError.message)
+    } finally {
+      setTeamBusy(false)
+    }
+  }
   if (error) return <main className="content"><ErrorState title="Event Details" message={error} /></main>
   if (!event) return <Loading />
+  const availableTeams = teamOptions.filter(team =>
+    team.competitionCode === code && team.isCaptain && team.memberCount >= 3 &&
+    team.memberCount <= 5 && !team.locked && team.registrationStatus === 'Open')
   return <main className="content"><Link className="back-link" to="/events">← Events</Link><div className="detail-card"><div className="detail-body"><span className="code">{event.code}</span><h1>Event Details</h1><h2>{event.title}</h2><p className="description">{event.description}</p><div className="detail-fields">
     <DetailField label="Format" value={event.format} /><DetailField label="Capacity" value={`${event.capacity} entries`} /><DetailField label="Entry Fee" value={`PKR ${Number(event.fee).toLocaleString('en-PK')}`} /><DetailField label="Opening Time" value={`${formatDateTime(event.opening)} PKT`} /><DetailField label="Closing Time" value={`${formatDateTime(event.closing)} PKT`} /><DetailField label="Organizer" value={event.organizer.name} />
-  </div></div><aside className="detail-status"><span className="eyebrow dark">REGISTRATION STATE</span><StateBadge state={event.state} /></aside></div></main>
+    <DetailField label="Occupancy" value={`${event.occupancy} / ${event.capacity}`} /><DetailField label="Vacancies" value={event.vacancies} /><DetailField label="Waiting queue" value={event.queueSize} />{user?.role === 'Participant' && <DetailField label="My status" value={event.myStatus || 'No active entry'} />}
+  </div></div><aside className="detail-status"><span className="eyebrow dark">REGISTRATION STATE</span><StateBadge state={event.state} />
+    {user?.role === 'Participant' && event.state === 'Open' && !event.myStatus && <form className="form-panel" onSubmit={submitEntry}>
+      {event.format === 'Competition' && <label>Team<select value={teamId} onChange={change => setTeamSelection({ code, value: change.target.value })} required><option value="">Select an eligible team</option>{availableTeams.map(team => <option value={team.id} key={team.id}>{team.name} · {team.memberCount} members</option>)}</select>{availableTeams.length === 0 && <small className="muted">Form and complete an unlocked team before entering.</small>}</label>}
+      {entryError && <InlineError>{entryError}</InlineError>}
+      {entryNotice && <p className="success-message" role="status">{entryNotice}</p>}
+      <button className="btn primary" disabled={busy || (event.format === 'Competition' && !availableTeams.length)}>{busy ? 'Submitting…' : event.format === 'Competition' ? (event.vacancies ? 'Enter Team' : 'Join Waiting List') : (event.vacancies ? 'Request Place' : 'Join Waiting List')}</button>
+    </form>}
+    {user?.role === 'Participant' && event.myStatus && ['Confirmed', 'Waiting'].includes(event.myStatus) && <div className="form-panel"><p className="muted">Your entry is {event.myStatus.toLowerCase()}.</p>{event.canWithdraw && event.state === 'Open' && <>{withdrawError && <InlineError>{withdrawError}</InlineError>}<button type="button" className="btn secondary" onClick={withdrawEventEntry} disabled={withdrawBusy}>{withdrawBusy ? 'Withdrawing…' : 'Withdraw'}</button></>}</div>}
+    {user?.role === 'Participant' && event.format === 'Competition' && event.state === 'Open' && <form className="form-panel" onSubmit={submitTeam}>
+      <label>Create a team<input value={teamName} onChange={change => setTeamName(change.target.value)} maxLength="120" required /></label>
+      {teamError && <InlineError>{teamError}</InlineError>}
+      {createdTeamId && <p className="success-message" role="status"><Link to={`/teams/${createdTeamId}`}>Manage your new team</Link></p>}
+      <button className="btn secondary" disabled={teamBusy}>{teamBusy ? 'Creating…' : 'Create Team'}</button>
+    </form>}
+    {!user && event.state === 'Open' && <p><Link to="/signin">Sign in as a participant to enter.</Link></p>}
+  </aside></div></main>
 }
 
 function SignIn() {
@@ -213,14 +333,429 @@ function Register() {
   return <AuthPage title="Register" subtitle="Create a participant account." onSubmit={submit} busy={busy} error={error} button="Register"><label>Name<input name="name" autoComplete="name" required maxLength="100" /></label><label>Email<input name="email" type="email" autoComplete="email" required /></label><label>Password<input name="password" type="password" autoComplete="new-password" minLength="8" required /></label><label>University<input name="university" required maxLength="160" /></label><label>Academic division<select name="division" defaultValue="A"><option>A</option><option>B</option><option>C</option></select></label><p className="auth-switch">Already registered? <Link to="/signin">Sign In</Link></p></AuthPage>
 }
 
-function ParticipantDashboard() {
+function MyEntries() {
+  const [entries, setEntries] = useState(null)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    api('/api/participant/entries')
+      .then(result => setEntries(result.entries))
+      .catch(requestError => setError(requestError.message))
+  }, [])
+  if (error) return <main className="content"><ErrorState title="Entries unavailable" message={error} /></main>
+  if (!entries) return <Loading />
+  const confirmedCount = entries.filter(entry => entry.status === 'Confirmed').length
+  const remaining = Math.max(0, 4 - confirmedCount)
+  return <main className="content">
+    <PageHeading eyebrow="PARTICIPANT" title="My Entries" />
+    <section className="panel allowance-panel"><span>Confirmed entries across the festival</span><b>{confirmedCount} / 4 · {remaining} remaining</b></section>
+    {entries.length ? <div className="entry-history">{entries.map(entry => {
+      const captain = entry.rosterSnapshot.find(member => member.role === 'Captain')
+      return <article className="panel entry-history-card" key={entry.id}>
+        <div className="entry-history-heading"><div><span className="code">{entry.eventCode}</span><h2><Link to={`/events/${entry.eventCode}`}>{entry.eventTitle}</Link></h2></div><StateBadge state={entry.status} /></div>
+        <dl className="entry-facts">
+          <div><dt>Entry ID</dt><dd className="break-id">{entry.id}</dd></div>
+          <div><dt>Submitted</dt><dd>{formatDateTime(entry.submittedAt)} PKT</dd></div>
+          <div><dt>Confirmed</dt><dd>{entry.confirmedAt ? `${formatDateTime(entry.confirmedAt)} PKT` : 'Not confirmed'}</dd></div>
+          <div><dt>Original captain / entrant</dt><dd>{captain?.name || entry.rosterSnapshot[0]?.name}</dd></div>
+        </dl>
+        <h3>Roster at submission</h3>
+        <ul className="roster-list">{entry.rosterSnapshot.map(member => <li key={member.participant}><span>{member.name}</span><b>{member.role}</b></li>)}</ul>
+      </article>
+    })}</div> : <EmptyState title="No entry history" message="Your confirmations, waiting entries and past entries will appear here." />}
+  </main>
+}
+
+function MyTeams() {
   const { user } = useSession()
   const [data, setData] = useState(null)
+  const [openEvents, setOpenEvents] = useState([])
+  const [teamViews, setTeamViews] = useState([])
+  const [competitionCode, setCompetitionCode] = useState('')
+  const [teamName, setTeamName] = useState('')
   const [error, setError] = useState('')
-  useEffect(() => { api('/api/participant/dashboard').then(setData).catch(e => setError(e.message)) }, [])
+  const [busy, setBusy] = useState(false)
+  const [refresh, setRefresh] = useState(0)
+  useEffect(() => {
+    let active = true
+    Promise.all([api('/api/participant/teams'), api('/api/participant/dashboard')])
+      .then(async ([teams, dashboard]) => {
+        const views = await Promise.all(teams.teams.map(team =>
+          api(`/api/participant/teams/${encodeURIComponent(team.id)}`).then(result => result.team)))
+        if (active) {
+          setData(teams)
+          setTeamViews(views)
+          setOpenEvents(dashboard.openEvents.filter(event => event.format === 'Competition'))
+          setError('')
+        }
+      })
+      .catch(requestError => { if (active) setError(requestError.message) })
+    return () => { active = false }
+  }, [refresh])
+  async function formTeam(event) {
+    event.preventDefault()
+    setBusy(true)
+    setError('')
+    try {
+      await api(`/api/events/${encodeURIComponent(competitionCode)}/teams`, {
+        method: 'POST',
+        body: { name: teamName },
+      })
+      setTeamName('')
+      setCompetitionCode('')
+      setRefresh(value => value + 1)
+    } catch (requestError) {
+      setError(requestError.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  if (error && !data) return <main className="content"><ErrorState title="Teams unavailable" message={error} /></main>
+  if (!data) return <Loading />
+  return <main className="content">
+    <PageHeading eyebrow="PARTICIPANT" title="My Teams" />
+    {error && <InlineError>{error}</InlineError>}
+    {openEvents.some(event => !data.teams.some(team => team.competitionCode === event.code)) && <form className="panel form-panel team-create-form" onSubmit={formTeam}>
+      <h2>Form a team</h2>
+      <label>Open Competition<select value={competitionCode} onChange={event => setCompetitionCode(event.target.value)} required><option value="">Select Competition</option>{openEvents.filter(event => !data.teams.some(team => team.competitionCode === event.code)).map(event => <option value={event.code} key={event.code}>{event.code} · {event.title}</option>)}</select></label>
+      <label>Team name<input value={teamName} onChange={event => setTeamName(event.target.value)} maxLength="120" required /></label>
+      <button className="btn primary" disabled={busy}>{busy ? 'Creating…' : 'Create Team'}</button>
+    </form>}
+    {teamViews.length ? <div className="team-list">{teamViews.map(team => <article className="panel team-card" key={team.id}>
+      <div className="entry-history-heading"><div><span className="code">{team.competitionCode}</span><h2><Link to={`/teams/${team.id}`}>{team.name}</Link></h2></div><StateBadge state={team.registrationStatus} /></div>
+      <DetailField label="Captain" value={team.captain.name} />
+      <DetailField label="Accepted roster" value={team.acceptedMembers.map(member => member.name).join(', ')} />
+      <DetailField label="Outstanding invitations" value={team.invitations.map(invitation => invitation.recipient.email).join(', ') || 'None'} />
+      <div className="button-row"><Link className="btn secondary" to={`/teams/${team.id}`}>Manage team</Link>{team.captain.id === user.id && team.registrationStatus === 'Open' && team.acceptedMembers.length >= 3 && team.acceptedMembers.length <= 5 && !team.locked && <Link className="btn primary" to={`/events/${team.competitionCode}?teamId=${team.id}`}>Enter</Link>}</div>
+    </article>)}</div> : <EmptyState title="No teams yet" message="Form a team for an open Competition or accept an invitation." />}
+    {data.invitations.length > 0 && <p className="muted"><Link to="/participant/invitations">Review {data.invitations.length} pending invitation(s) →</Link></p>}
+  </main>
+}
+
+function Invitations() {
+  const [data, setData] = useState(null)
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState('')
+  const [refresh, setRefresh] = useState(0)
+  useEffect(() => {
+    api('/api/participant/invitations')
+      .then(setData)
+      .catch(requestError => setError(requestError.message))
+  }, [refresh])
+  async function respond(invitation, outcome) {
+    setBusy(invitation.id)
+    setError('')
+    try {
+      await api(`/api/participant/invitations/${encodeURIComponent(invitation.id)}/respond`, {
+        method: 'POST',
+        body: { outcome },
+      })
+      setRefresh(value => value + 1)
+    } catch (requestError) {
+      setError(requestError.message)
+    } finally {
+      setBusy('')
+    }
+  }
+  async function revoke(invitation) {
+    setBusy(invitation.id)
+    setError('')
+    try {
+      await api(`/api/participant/invitations/${encodeURIComponent(invitation.id)}/revoke`, { method: 'POST' })
+      setRefresh(value => value + 1)
+    } catch (requestError) {
+      setError(requestError.message)
+    } finally {
+      setBusy('')
+    }
+  }
+  if (error && !data) return <main className="content"><ErrorState title="Invitations unavailable" message={error} /></main>
+  if (!data) return <Loading />
+  return <main className="content">
+    <PageHeading eyebrow="PARTICIPANT" title="Invitations" />
+    {error && <InlineError>{error}</InlineError>}
+    <InvitationList title="Received" invitations={data.received} busy={busy} onRespond={respond} />
+    <InvitationList title="Sent" invitations={data.sent} busy={busy} onRevoke={revoke} />
+  </main>
+}
+
+function InvitationList({ title, invitations, busy, onRespond, onRevoke }) {
+  return <section className="panel invitation-panel"><h2>{title}</h2>{invitations.length ? <div className="invitation-list">{invitations.map(invitation => <article className="invitation-row" key={invitation.id}>
+    <div><div className="notice-meta"><span className="code">{invitation.competitionCode}</span><time dateTime={invitation.createdAt}>{formatDateTime(invitation.createdAt)} PKT</time></div>
+      <p>{invitation.canViewTeam ? <Link to={`/teams/${invitation.teamId}`}>{invitation.teamName}</Link> : invitation.teamName} · {invitation.competitionTitle}</p>
+      <small>From {invitation.sender.name} ({invitation.sender.email}) · To {invitation.recipient.name} ({invitation.recipient.email})</small>
+      {invitation.resolvedAt && <small className="invitation-resolved"> · Resolved {formatDateTime(invitation.resolvedAt)} PKT</small>}
+    </div>
+    <b className="invitation-outcome">{invitation.outcome}</b>
+    {invitation.outcome === 'Pending' && onRespond && <div className="button-row"><button className="btn primary" disabled={busy === invitation.id} onClick={() => onRespond(invitation, 'Accepted')}>{busy === invitation.id ? 'Saving…' : 'Accept'}</button><button className="btn ghost" disabled={busy === invitation.id} onClick={() => onRespond(invitation, 'Declined')}>Decline</button></div>}
+    {invitation.outcome === 'Pending' && onRevoke && invitation.canRevoke && <button className="btn ghost" disabled={busy === invitation.id} onClick={() => onRevoke(invitation)}>Revoke</button>}
+  </article>)}</div> : <EmptyState title={`No ${title.toLowerCase()} invitations`} message={title === 'Received' ? 'Invitations sent to you will appear here.' : 'Invitations you send will appear here.'} />}</section>
+}
+
+function NoticesPage() {
+  const { setUnreadNoticeCount } = useSession()
+  const [notices, setNotices] = useState(null)
+  const [unreadCount, setUnreadCount] = useState(0)
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState('')
+  useEffect(() => {
+    Promise.all([api('/api/notices'), api('/api/notices/unread-count')])
+      .then(([noticeResult, countResult]) => {
+        setNotices(noticeResult.notices)
+        setUnreadCount(countResult.unreadCount)
+        setUnreadNoticeCount(countResult.unreadCount)
+      })
+      .catch(requestError => setError(requestError.message))
+  }, [setUnreadNoticeCount])
+  async function markRead(notice) {
+    setBusy(notice.id)
+    setError('')
+    try {
+      const result = await api(`/api/notices/${encodeURIComponent(notice.id)}/read`, { method: 'PATCH' })
+      setNotices(current => current.map(item => item.id === notice.id ? result.notice : item))
+      if (!notice.read) {
+        setUnreadCount(count => Math.max(0, count - 1))
+        setUnreadNoticeCount(count => Math.max(0, count - 1))
+      }
+    } catch (requestError) {
+      setError(requestError.message)
+    } finally {
+      setBusy('')
+    }
+  }
+  async function markAllRead() {
+    setBusy('all')
+    setError('')
+    try {
+      await api('/api/notices/read-all', { method: 'PATCH' })
+      setNotices(current => current.map(notice => ({ ...notice, read: true })))
+      setUnreadCount(0)
+      setUnreadNoticeCount(0)
+    } catch (requestError) {
+      setError(requestError.message)
+    } finally {
+      setBusy('')
+    }
+  }
+  if (error && !notices) return <main className="content"><ErrorState title="Notices unavailable" message={error} /></main>
+  if (!notices) return <Loading />
+  return <main className="content">
+    <div className="heading-row"><PageHeading eyebrow="PARTICIPANT" title="Notices" /><button className="btn secondary" disabled={!unreadCount || busy !== ''} onClick={markAllRead}>Mark all as read</button></div>
+    <p className="clock-note">{unreadCount} unread notices</p>
+    {error && <InlineError>{error}</InlineError>}
+    {notices.length ? <div className="panel notice-list">{notices.map(notice => <article className={`notice-item ${notice.read ? 'read' : 'unread'}`} key={notice.id}>
+      <div><div className="notice-meta"><span className="code">{notice.eventCode}</span><time dateTime={notice.createdAt}>{formatDateTime(notice.createdAt)} PKT</time></div>
+        <p><b>{notice.action}</b>{notice.reason && <span className="notice-reason"> · {notice.reason}</span>}</p>
+        <NoticeReference notice={notice} />
+      </div>
+      {!notice.read && <button className="small-button" onClick={() => markRead(notice)} disabled={busy !== ''}>{busy === notice.id ? 'Saving…' : 'Mark as read'}</button>}
+    </article>)}</div> : <EmptyState title="No notices" message="Updates about your entries and team invitations will appear here." />}
+  </main>
+}
+
+function ParticipantDashboard() {
+  const { user, setUnreadNoticeCount } = useSession()
+  const [data, setData] = useState(null)
+  const [entries, setEntries] = useState([])
+  const [teamData, setTeamData] = useState({ teams: [], invitations: [] })
+  const [notices, setNotices] = useState([])
+  const [unreadCount, setUnreadCount] = useState(0)
+  const [error, setError] = useState('')
+  const [entryError, setEntryError] = useState('')
+  const [busyEntry, setBusyEntry] = useState('')
+  const [teamError, setTeamError] = useState('')
+  const [busyInvitation, setBusyInvitation] = useState('')
+  const [noticeError, setNoticeError] = useState('')
+  const [busyNotice, setBusyNotice] = useState('')
+  useEffect(() => {
+    Promise.all([
+      api('/api/participant/dashboard'),
+      api('/api/participant/entries'),
+      api('/api/participant/teams'),
+    ])
+      .then(([dashboard, result, teams]) => {
+        setData(dashboard)
+        setEntries(result.entries)
+        setTeamData(teams)
+      })
+      .catch(e => setError(e.message))
+  }, [])
+  const refreshNotices = useCallback(async () => {
+    try {
+      const [noticeResult, unreadResult] = await Promise.all([
+        api('/api/notices'),
+        api('/api/notices/unread-count'),
+      ])
+      setNotices(noticeResult.notices)
+      setUnreadCount(unreadResult.unreadCount)
+      setUnreadNoticeCount(unreadResult.unreadCount)
+      setNoticeError('')
+    } catch (requestError) {
+      setNoticeError(requestError.message)
+    }
+  }, [setUnreadNoticeCount])
+  useEffect(() => {
+    Promise.all([api('/api/notices'), api('/api/notices/unread-count')])
+      .then(([noticeResult, unreadResult]) => {
+        setNotices(noticeResult.notices)
+        setUnreadCount(unreadResult.unreadCount)
+        setUnreadNoticeCount(unreadResult.unreadCount)
+      })
+      .catch(requestError => setNoticeError(requestError.message))
+  }, [setUnreadNoticeCount])
+  async function markNoticeRead(notice) {
+    setBusyNotice(notice.id)
+    setNoticeError('')
+    try {
+      const result = await api(`/api/notices/${encodeURIComponent(notice.id)}/read`, { method: 'PATCH' })
+      setNotices(current => current.map(item => item.id === notice.id ? result.notice : item))
+      if (!notice.read) {
+        setUnreadCount(count => Math.max(0, count - 1))
+        setUnreadNoticeCount(count => Math.max(0, count - 1))
+      }
+    } catch (requestError) {
+      setNoticeError(requestError.message)
+    } finally {
+      setBusyNotice('')
+    }
+  }
+  async function markAllNoticesRead() {
+    setBusyNotice('all')
+    setNoticeError('')
+    try {
+      await api('/api/notices/read-all', { method: 'PATCH' })
+      setNotices(current => current.map(notice => ({ ...notice, read: true })))
+      setUnreadCount(0)
+      setUnreadNoticeCount(0)
+    } catch (requestError) {
+      setNoticeError(requestError.message)
+    } finally {
+      setBusyNotice('')
+    }
+  }
+  async function withdraw(entry) {
+    setBusyEntry(entry.id)
+    setEntryError('')
+    try {
+      const result = await api(`/api/entries/${encodeURIComponent(entry.id)}/withdraw`, { method: 'POST', body: {} })
+      setEntries(current => current.map(item => item.id === entry.id ? result.entry : item))
+      await refreshNotices()
+    } catch (requestError) {
+      setEntryError(requestError.message)
+    } finally {
+      setBusyEntry('')
+    }
+  }
+  async function respondToTeamInvitation(invitation, outcome) {
+    setBusyInvitation(invitation.id)
+    setTeamError('')
+    try {
+      await api(`/api/participant/invitations/${encodeURIComponent(invitation.id)}/respond`, {
+        method: 'POST',
+        body: { outcome },
+      })
+      setTeamData(await api('/api/participant/teams'))
+      await refreshNotices()
+    } catch (requestError) {
+      setTeamError(requestError.message)
+    } finally {
+      setBusyInvitation('')
+    }
+  }
   if (error) return <main className="content"><ErrorState message={error} /></main>
   if (!data) return <Loading />
-  return <main className="content"><PageHeading eyebrow="PARTICIPANT" title="Participant Dashboard" /><p className="clock-note">Stored festival clock · {formatDateTime(data.clock)} PKT</p><div className="dashboard-columns"><section className="panel"><h2>Open events</h2>{data.openEvents.length ? data.openEvents.map(e => <EventRow key={e.code} event={e} />) : <EmptyState title="No open events" message="There are no events currently open." />}</section><ProfileCard user={user} /></div></main>
+  return <main className="content"><PageHeading eyebrow="PARTICIPANT" title="Participant Dashboard" /><p className="clock-note">Stored festival clock · {formatDateTime(data.clock)} PKT</p><div className="dashboard-columns"><section className="panel"><h2>Open events</h2>{data.openEvents.length ? data.openEvents.map(e => <EventRow key={e.code} event={e} />) : <EmptyState title="No open events" message="There are no events currently open." />}</section><ProfileCard user={user} /></div><section className="panel notice-panel"><div className="notice-heading"><h2>Notices <span className="notice-count" aria-label={`${unreadCount} unread notices`}>{unreadCount} unread</span></h2><Link to="/participant/notices">View all notices →</Link><button className="btn secondary" onClick={markAllNoticesRead} disabled={!unreadCount || busyNotice !== ''}>Mark all read</button></div>{noticeError && <InlineError>{noticeError}</InlineError>}{notices.length ? <div className="notice-list">{notices.slice(0, 5).map(notice => <article className={notice.read ? 'notice-item read' : 'notice-item unread'} key={notice.id}><div><div className="notice-meta"><span className="code">{notice.eventCode}</span><time dateTime={notice.createdAt}>{formatDateTime(notice.createdAt)} PKT</time></div><p><b>{notice.action}</b>{notice.reason && <span className="notice-reason"> · {notice.reason}</span>}</p></div>{!notice.read && <button className="small-button" onClick={() => markNoticeRead(notice)} disabled={busyNotice !== ''}>Mark read</button>}</article>)}</div> : <EmptyState title="No notices" message="Updates about your entries and team invitations will appear here." />}</section><section className="panel"><h2>My entries</h2>{entryError && <InlineError>{entryError}</InlineError>}{entries.length ? entries.map(entry => <div className="total-row" key={entry.id}><span><Link to={`/events/${entry.eventCode}`}>{entry.eventTitle}</Link><small> · {entry.eventCode} · {entry.type}</small></span><b>{entry.status}</b>{entry.canWithdraw && ['Confirmed', 'Waiting'].includes(entry.status) && new Date(data.clock) < new Date(entry.eventClosing) && <button className="btn secondary" onClick={() => withdraw(entry)} disabled={busyEntry === entry.id}>{busyEntry === entry.id ? 'Withdrawing…' : 'Withdraw'}</button>}</div>) : <EmptyState title="No entries yet" message="Enter an open event to see it here." />}<Link className="dashboard-view-all" to="/participant/entries">View all entries →</Link></section><section className="panel"><h2>Teams and invitations</h2>{teamError && <InlineError>{teamError}</InlineError>}{teamData.teams.map(team => <div className="total-row" key={team.id}><span><Link to={`/teams/${team.id}`}>{team.name}</Link><small> · {team.competitionCode} · {team.registrationStatus}</small></span><span>{team.isCaptain ? 'Captain' : 'Member'}</span></div>)}{teamData.invitations.map(invitation => <div className="total-row" key={invitation.id}><span><Link to={`/teams/${invitation.teamId}`}>{invitation.teamName}</Link><small> · {invitation.competitionCode} · invited by {invitation.senderName}</small></span><button className="btn secondary" disabled={busyInvitation === invitation.id || invitation.registrationStatus !== 'Open'} onClick={() => respondToTeamInvitation(invitation, 'Accepted')}>{busyInvitation === invitation.id ? 'Responding…' : 'Accept'}</button><button className="btn ghost" disabled={busyInvitation === invitation.id} onClick={() => respondToTeamInvitation(invitation, 'Declined')}>Decline</button></div>)}{!teamData.teams.length && !teamData.invitations.length && <EmptyState title="No teams or invitations" message="Create a team from an open Competition event." />}<Link className="dashboard-view-all" to="/participant/teams">View teams →</Link></section></main>
+}
+
+function TeamDetails() {
+  const { id } = useParams()
+  const { user } = useSession()
+  const navigate = useNavigate()
+  const [response, setResponse] = useState(null)
+  const [actionError, setActionError] = useState('')
+  const [email, setEmail] = useState('')
+  const [captainSelection, setCaptainSelection] = useState(null)
+  const [busy, setBusy] = useState(false)
+  useEffect(() => {
+    let active = true
+    api(`/api/participant/teams/${encodeURIComponent(id)}`)
+      .then(result => { if (active) setResponse({ id, team: result.team, error: '' }) })
+      .catch(requestError => { if (active) setResponse({ id, team: null, error: requestError.message }) })
+    return () => { active = false }
+  }, [id])
+  const current = response?.id === id
+  const team = current ? response.team : null
+  const error = current ? response.error : ''
+  const nextCaptain = captainSelection?.teamId === id ? captainSelection.value : ''
+
+  async function refresh() {
+    const result = await api(`/api/participant/teams/${encodeURIComponent(id)}`)
+    setResponse({ id, team: result.team, error: '' })
+  }
+  async function submitInvitation(submission) {
+    submission.preventDefault()
+    setBusy(true)
+    setActionError('')
+    try {
+      await api(`/api/participant/teams/${encodeURIComponent(id)}/invitations`, {
+        method: 'POST',
+        body: { email },
+      })
+      setEmail('')
+      await refresh()
+    } catch (requestError) {
+      setActionError(requestError.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  async function teamAction(url, body = {}) {
+    setBusy(true)
+    setActionError('')
+    try {
+      await api(url, { method: 'POST', body })
+      await refresh()
+      setCaptainSelection(null)
+    } catch (requestError) {
+      setActionError(requestError.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  async function leave() {
+    setBusy(true)
+    setActionError('')
+    try {
+      await api(`/api/participant/teams/${encodeURIComponent(id)}/leave`, { method: 'POST', body: {} })
+      navigate('/participant')
+    } catch (requestError) {
+      setActionError(requestError.message)
+      setBusy(false)
+    }
+  }
+
+  if (error) return <main className="content"><ErrorState title="Team unavailable" message={error} /></main>
+  if (!team) return <Loading />
+  const isCaptain = team.captain.id === user.id
+  const canChangeRoster = team.registrationStatus === 'Open' && !team.locked
+  const otherMembers = team.acceptedMembers.filter(member => member.id !== team.captain.id)
+  return <main className="content">
+    <PageHeading eyebrow={`COMPETITION · ${team.competitionCode}`} title={team.name} />
+    <div className="panel">
+      <DetailField label="Registration status" value={team.registrationStatus} />
+      <DetailField label="Roster" value={team.locked ? 'Locked' : 'Unlocked'} />
+      <DetailField label="Captain" value={team.captain.name} />
+      <DetailField label="Team ID" value={team.id} />
+      {isCaptain && team.registrationStatus === 'Open' && team.acceptedMembers.length >= 3 && team.acceptedMembers.length <= 5 && <Link className="btn primary" to={`/events/${team.competitionCode}?teamId=${team.id}`}>Enter Competition</Link>}
+    </div>
+    <section className="panel"><h2>Accepted roster</h2>{team.acceptedMembers.map(member => <div className="total-row" key={member.id}><span>{member.name}<small> · {member.email}</small></span><b>{member.id === team.captain.id ? 'Captain' : 'Member'}</b></div>)}</section>
+    <section className="panel"><h2>Outstanding invitations</h2>{team.invitations.length ? team.invitations.map(invitation => <div className="total-row" key={invitation.id}><span>{invitation.recipient.name}<small> · {invitation.recipient.email}</small></span>{isCaptain && <button className="btn ghost" onClick={() => teamAction(`/api/participant/invitations/${encodeURIComponent(invitation.id)}/revoke`)} disabled={busy}>Revoke</button>}</div>) : <EmptyState title="No pending invitations" message="Invite Participants to fill the roster." />}</section>
+    {isCaptain && canChangeRoster && <form className="panel form-panel" onSubmit={submitInvitation}><h2>Invite a Participant</h2><label>Registered Participant email<input type="email" value={email} onChange={change => setEmail(change.target.value)} required /></label><button className="btn primary" disabled={busy}>{busy ? 'Sending…' : 'Send Invitation'}</button></form>}
+    {isCaptain && canChangeRoster && otherMembers.length > 0 && <form className="panel form-panel" onSubmit={submission => { submission.preventDefault(); teamAction(`/api/participant/teams/${encodeURIComponent(id)}/transfer-captaincy`, { captainId: nextCaptain }) }}><h2>Transfer Captaincy</h2><label>New captain<select value={nextCaptain} onChange={change => setCaptainSelection({ teamId: id, value: change.target.value })} required><option value="">Select an accepted member</option>{otherMembers.map(member => <option value={member.id} key={member.id}>{member.name}</option>)}</select></label><button className="btn secondary" disabled={busy || !nextCaptain}>Transfer leadership</button></form>}
+    {!isCaptain && canChangeRoster && <button className="btn secondary" onClick={leave} disabled={busy}>Leave Team</button>}
+    {isCaptain && <p className="muted">Transfer captaincy to an accepted member before leaving the team.</p>}
+    {actionError && <InlineError>{actionError}</InlineError>}
+    <Link className="back-link" to="/participant">← Participant Dashboard</Link>
+  </main>
 }
 
 function Profile() {
@@ -239,6 +774,85 @@ function Profile() {
 
 function ProfileCard({ user }) {
   return <section className="panel profile-card"><div className="avatar">{initials(user.name)}</div><h2>{user.name}</h2><p>{user.email}</p><DetailField label="University" value={user.university} /><DetailField label="Academic division" value={user.division} /><Link className="btn secondary" to="/profile">My Profile</Link></section>
+}
+
+function OrganizerRegistrations() {
+  const [events, setEvents] = useState(null)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    api('/api/organizer/registrations')
+      .then(result => setEvents(result.events))
+      .catch(requestError => setError(requestError.message))
+  }, [])
+  if (error) return <main className="content"><ErrorState title="Event registrations unavailable" message={error} /></main>
+  if (!events) return <Loading />
+  return <main className="content">
+    <PageHeading eyebrow="ORGANIZER" title="Event Registrations" />
+    {events.length ? <div className="registration-event-list">{events.map(event => <Link className="panel registration-event-card" to={`/organizer/registrations/${encodeURIComponent(event.code)}`} key={event.code}>
+      <div className="entry-history-heading"><div><span className="code">{event.code}</span><h2>{event.title}</h2></div><StateBadge state={event.state} /></div>
+      <div className="event-stats"><span>Capacity: {event.capacity}</span><span>Occupancy: {event.occupancy}</span><span>Vacancies: {event.vacancies}</span><b>Queue: {event.queueSize}</b></div>
+    </Link>)}</div> : <EmptyState title="No events yet" message="Create an event to manage its registrations." action={<Link className="btn primary" to="/manage-events">Manage Events</Link>} />}
+  </main>
+}
+
+function OrganizerEventRegistrations() {
+  const { code } = useParams()
+  const [response, setResponse] = useState(null)
+  const [reasons, setReasons] = useState({})
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState('')
+  const [refresh, setRefresh] = useState(0)
+  useEffect(() => {
+    let active = true
+    api(`/api/organizer/registrations/${encodeURIComponent(code)}`)
+      .then(result => { if (active) setResponse({ code, result, error: '' }) })
+      .catch(requestError => { if (active) setResponse({ code, result: null, error: requestError.message }) })
+    return () => { active = false }
+  }, [code, refresh])
+  const current = response?.code === code
+  const data = current ? response.result : null
+  const loadError = current ? response.error : ''
+  async function withdraw(entry) {
+    setBusy(entry.id)
+    setError('')
+    try {
+      await api(`/api/entries/${encodeURIComponent(entry.id)}/withdraw`, {
+        method: 'POST',
+        body: { reason: reasons[entry.id] || '' },
+      })
+      setReasons(currentReasons => ({ ...currentReasons, [entry.id]: '' }))
+      setRefresh(value => value + 1)
+    } catch (requestError) {
+      setError(requestError.message)
+    } finally {
+      setBusy('')
+    }
+  }
+  if (loadError) return <main className="content"><ErrorState title="Registrations unavailable" message={loadError} /></main>
+  if (!data) return <Loading />
+  const { event, entries } = data
+  return <main className="content">
+    <Link className="back-link" to="/organizer/registrations">← Event Registrations</Link>
+    <PageHeading eyebrow={`ORGANIZER · ${event.code}`} title={event.title} />
+    <div className="registration-stats">
+      <div className="stat-card"><span>Capacity</span><b>{event.capacity}</b></div>
+      <div className="stat-card"><span>Occupancy</span><b>{event.occupancy}</b></div>
+      <div className="stat-card"><span>Vacancies</span><b>{event.vacancies}</b></div>
+      <div className="stat-card"><span>Queue size</span><b>{event.queueSize}</b></div>
+    </div>
+    {error && <InlineError>{error}</InlineError>}
+    {entries.length ? <div className="registration-claims">{entries.map(entry => <article className="panel registration-claim" key={entry.id}>
+      <div className="entry-history-heading"><div><span className="code">{entry.type === 'team' ? 'TEAM' : 'INDIVIDUAL'} · {entry.divisionSnapshot}</span><p className="claim-id">Entry {entry.id}</p></div><StateBadge state={entry.status} /></div>
+      <div className="claim-facts"><span>Submitted {formatDateTime(entry.submittedAt)} PKT</span><span>Confirmed {entry.confirmedAt ? `${formatDateTime(entry.confirmedAt)} PKT` : '—'}</span>{entry.queuePosition && <b>Queue position {entry.queuePosition}</b>}</div>
+      <h3>Roster snapshot</h3>
+      <ul className="roster-list">{entry.rosterSnapshot.map(member => <li key={member.participant}><span>{member.name}</span><b>{member.role}</b></li>)}</ul>
+      {entry.status === 'Waiting' && <div className="claim-blockers"><b>Allowance blockers</b>{entry.blockingMembers.length ? <ul>{entry.blockingMembers.map(member => <li key={member.participantId}>{member.name} · {member.confirmedEntries} confirmed</li>)}</ul> : <p>No members are currently blocking this claim.</p>}</div>}
+      {['Confirmed', 'Waiting'].includes(entry.status) && <form className="withdraw-entry-form" onSubmit={event => { event.preventDefault(); withdraw(entry) }}>
+        <label>Withdrawal reason (required)<textarea value={reasons[entry.id] || ''} onChange={event => setReasons(currentReasons => ({ ...currentReasons, [entry.id]: event.target.value }))} maxLength="500" required rows="2" /></label>
+        <button className="btn secondary" disabled={busy !== ''}>{busy === entry.id ? 'Withdrawing…' : 'Withdraw entry'}</button>
+      </form>}
+    </article>)}</div> : <EmptyState title="No registrations" message="Entries and waitlist claims for this event will appear here." />}
+  </main>
 }
 
 function OrganizerDashboard() {
@@ -366,6 +980,15 @@ function EventRow({ event }) { return <Link className="event-row" to={`/events/$
 function AuthPage({ title, subtitle, onSubmit, busy, error, button, children }) { return <main className="auth-wrap"><div className="auth-visual"><span className="brand-mark">UT</span><p>Ideas become impact.</p><span>UNIVERSITY TECHNOLOGY FESTIVAL · P26</span></div><form className="auth-form" onSubmit={onSubmit}><span className="eyebrow dark">FESTIVAL ACCOUNT</span><h1>{title}</h1><p className="muted">{subtitle}</p>{children}{error && <InlineError>{error}</InlineError>}<button className="btn primary full" disabled={busy}>{busy ? 'Please wait…' : button}</button></form></main> }
 function Loading() { return <main className="content loading" role="status"><span className="spinner" />Loading…</main> }
 function EmptyState({ title, message, action }) { return <div className="empty-state"><span className="empty-mark">—</span><h2>{title}</h2><p>{message}</p>{action}</div> }
+function NoticeReference({ notice }) {
+  if (notice.teamId) {
+    return <small>Team <Link to={`/teams/${notice.teamId}`}>{notice.teamId}</Link></small>
+  }
+  if (notice.entryId) {
+    return <small>Entry <Link to="/participant/entries">{notice.entryId}</Link></small>
+  }
+  return null
+}
 function ErrorState({ title='Something went wrong', message }) { return <div className="error-state" role="alert"><b>{title}</b><p>{message}</p></div> }
 function InlineError({ children }) { return <p className="inline-error" role="alert">{children}</p> }
 function Pagination({ page, pages, onPage }) { return <nav className="pagination" aria-label="Event pages"><button disabled={page<=1} onClick={() => onPage(page-1)} aria-label="Previous page">←</button>{Array.from({ length:pages }, (_,i) => <button key={i} className={i+1===page?'selected':''} aria-current={i+1===page?'page':undefined} onClick={() => onPage(i+1)}>{i+1}</button>)}<button disabled={page>=pages} onClick={() => onPage(page+1)} aria-label="Next page">→</button></nav> }
