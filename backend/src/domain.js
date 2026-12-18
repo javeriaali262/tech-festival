@@ -44,8 +44,8 @@ export function validateEventInput(input, firstDate) {
     title: String(input.title ?? '').trim(),
     description: String(input.description ?? '').trim(),
     format: input.format,
-    capacity: Number(input.capacity),
-    fee: Number(input.fee),
+    capacity: wholeNumber(input.capacity, 'Capacity'),
+    fee: wholeNumber(input.fee, 'Entry fee'),
     opening: input.opening instanceof Date ? input.opening : parsePakistanDateTime(input.opening, 'Opening'),
     closing: input.closing instanceof Date ? input.closing : parsePakistanDateTime(input.closing, 'Closing'),
   }
@@ -68,10 +68,27 @@ export function windowsOverlap(a, b) {
 
 export function assertCompetitionLimit(candidate, others) {
   if (candidate.format !== 'Competition') return
-  const overlaps = others.filter(event => event.published && event.format === 'Competition' &&
-    String(event._id ?? event.id ?? event.code) !== String(candidate._id ?? candidate.id ?? candidate.code) &&
-    windowsOverlap(candidate, event))
-  if (overlaps.length >= 2) throw new RuleError('At most two published Competition windows for the same organizer may overlap.')
+  const competitions = others.filter(event => event.published && event.format === 'Competition' &&
+    String(event._id ?? event.id ?? event.code) !== String(candidate._id ?? candidate.id ?? candidate.code))
+  const boundaries = [candidate, ...competitions].flatMap(event => [
+    { time: new Date(event.opening).getTime(), change: 1 },
+    { time: new Date(event.closing).getTime(), change: -1 },
+  ]).sort((a, b) => a.time - b.time || a.change - b.change)
+  let open = 0
+  for (const boundary of boundaries) {
+    open += boundary.change
+    if (open > 2) throw new RuleError('At most two published Competition windows for the same organizer may overlap.')
+  }
+}
+
+function wholeNumber(value, label) {
+  if ((typeof value !== 'number' && typeof value !== 'string') ||
+      (typeof value === 'string' && !value.trim())) {
+    throw new RuleError(`${label} must be a whole number.`)
+  }
+  const number = Number(value)
+  if (!Number.isSafeInteger(number)) throw new RuleError(`${label} must be a whole number.`)
+  return number
 }
 
 const codeDescending = (a, b) => a.code < b.code ? 1 : a.code > b.code ? -1 : 0

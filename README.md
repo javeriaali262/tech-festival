@@ -1,6 +1,6 @@
 # University Technology Festival · P26
 
-The PDF task is the source of truth for the festival rules and screens. The supplied ZIP was used only as a packaging/deployment reference; its application rules were not copied.
+The PDF task is the source of truth for the festival rules and screens.
 
 ## Project layout
 

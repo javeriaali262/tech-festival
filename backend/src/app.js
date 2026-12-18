@@ -296,9 +296,7 @@ app.get('/api/admin/dashboard', requireAuth, requireRole('Admin'), asyncRoute(as
 app.patch('/api/admin/festival', requireAuth, requireRole('Admin'), asyncRoute(async (req, res) => {
   const title = requireText(req.body.title, 'Festival title')
   const firstDate = parsePakistanDate(req.body.firstDate)
-  const clock = parsePakistanDateTime(req.body.clock, 'Festival clock')
   const updated = await scheduleTransaction(async (session, festival) => {
-    if (clock < festival.clock) throw httpError(400, 'Festival clock cannot move backwards.')
     if (festival.datesLocked && firstDate.getTime() !== festival.firstDate.getTime()) throw httpError(400, 'Festival dates are locked after the first event publication.')
     if (firstDate.getTime() !== festival.firstDate.getTime()) {
       const events = await Event.find({}).session(session)
@@ -308,15 +306,16 @@ app.patch('/api/admin/festival', requireAuth, requireRole('Admin'), asyncRoute(a
     }
     festival.title = title
     festival.firstDate = firstDate
-    festival.clock = clock
     await festival.save({ session })
     return publicFestival(festival)
   })
   res.json({ festival: updated })
 }))
-app.post('/api/admin/festival/advance', requireAuth, requireRole('Admin'), asyncRoute(async (req, res) => {
+app.post('/api/admin/festival/clock', requireAuth, requireRole('Admin'), asyncRoute(async (req, res) => {
+  const clock = parsePakistanDateTime(req.body.clock, 'Festival clock')
   const updated = await scheduleTransaction(async (session, festival) => {
-    festival.clock = new Date(festival.clock.getTime() + 60_000)
+    if (clock <= festival.clock) throw httpError(400, 'Festival clock must be later than the current stored clock.')
+    festival.clock = clock
     await festival.save({ session })
     return publicFestival(festival)
   })

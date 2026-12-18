@@ -37,6 +37,20 @@ test('festival event windows must open before closing and close before first-dat
   }, firstDate), /Opening must precede/)
 })
 
+test('capacity and fee reject empty, null, non-numeric and fractional values', () => {
+  const base = {
+    code:'VALID1', title:'Valid event', description:'Details', format:'Workshop',
+    capacity:10, fee:100, opening:'2027-01-14T22:00', closing:'2027-01-14T23:00',
+  }
+  for (const field of ['capacity', 'fee']) {
+    for (const value of ['', null, 'not-a-number', '1.5']) {
+      assert.throws(() => validateEventInput({ ...base, [field]:value }, firstDate), /whole number/)
+    }
+  }
+  assert.equal(validateEventInput({ ...base, capacity:'22', fee:'0' }, firstDate).capacity, 22)
+  assert.equal(validateEventInput({ ...base, capacity:'22', fee:'0' }, firstDate).fee, 0)
+})
+
 test('states use exact opening and closing boundaries from stored clock', () => {
   const item = event('BOUNDARY', '2027-01-08T10:00:00Z', '2027-01-08T11:00:00Z')
   assert.equal(eventState(item, '2027-01-08T09:59:00Z'), 'Upcoming')
@@ -45,16 +59,25 @@ test('states use exact opening and closing boundaries from stored clock', () => 
   assert.equal(eventState(item, '2027-01-08T11:00:00Z'), 'Closed')
 })
 
-test('competition windows use half-open interval boundaries and cap overlap at two', () => {
-  const a = event('A', '2027-01-08T08:00:00Z', '2027-01-08T10:00:00Z', { format:'Competition' })
-  const touching = event('B', '2027-01-08T10:00:00Z', '2027-01-08T12:00:00Z', { format:'Competition' })
-  assert.equal(windowsOverlap(a, touching), false)
-  const b = event('B', '2027-01-08T09:00:00Z', '2027-01-08T12:00:00Z', { format:'Competition' })
-  const c = event('C', '2027-01-08T09:30:00Z', '2027-01-08T13:00:00Z', { format:'Competition' })
-  const candidate = event('D', '2027-01-08T09:45:00Z', '2027-01-08T10:30:00Z', { format:'Competition' })
-  assert.throws(() => assertCompetitionLimit(candidate, [a, b]), /At most two/)
-  assert.doesNotThrow(() => assertCompetitionLimit(candidate, [a]))
-  assert.doesNotThrow(() => assertCompetitionLimit({ ...candidate, format:'Workshop' }, [a, b, c]))
+test('competition sweep allows separated pairwise overlaps but rejects three concurrent windows', () => {
+  const a = event('A', '2027-01-08T01:00:00Z', '2027-01-08T03:00:00Z', { format:'Competition' })
+  const b = event('B', '2027-01-08T05:00:00Z', '2027-01-08T07:00:00Z', { format:'Competition' })
+  const c = event('C', '2027-01-08T02:00:00Z', '2027-01-08T06:00:00Z', { format:'Competition' })
+  assert.doesNotThrow(() => assertCompetitionLimit(c, [a, b]))
+
+  const overlappingA = event('OA', '2027-01-08T01:00:00Z', '2027-01-08T04:00:00Z', { format:'Competition' })
+  const overlappingB = event('OB', '2027-01-08T02:00:00Z', '2027-01-08T05:00:00Z', { format:'Competition' })
+  const overlappingC = event('OC', '2027-01-08T03:00:00Z', '2027-01-08T06:00:00Z', { format:'Competition' })
+  assert.throws(() => assertCompetitionLimit(overlappingC, [overlappingA, overlappingB]), /At most two/)
+})
+
+test('competition windows touching at endpoints do not overlap', () => {
+  const a = event('A', '2027-01-08T01:00:00Z', '2027-01-08T03:00:00Z', { format:'Competition' })
+  const b = event('B', '2027-01-08T03:00:00Z', '2027-01-08T05:00:00Z', { format:'Competition' })
+  const c = event('C', '2027-01-08T05:00:00Z', '2027-01-08T07:00:00Z', { format:'Competition' })
+  assert.equal(windowsOverlap(a, b), false)
+  assert.doesNotThrow(() => assertCompetitionLimit(b, [a, c]))
+  assert.doesNotThrow(() => assertCompetitionLimit({ ...b, format:'Workshop' }, [a, c]))
 })
 
 test('draft visibility and event management are role and ownership restricted', () => {

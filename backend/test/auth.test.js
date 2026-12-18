@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import bcrypt from 'bcrypt'
+import mongoose from 'mongoose'
 
 process.env.NODE_ENV = 'test'
 process.env.JWT_SECRET = 'test-only-secret-that-is-at-least-thirty-two-characters'
@@ -25,12 +26,21 @@ test('login cookies expose only the matching role endpoints and sign out clears 
   const passwordHash = await bcrypt.hash(password, 4)
   records.forEach(record => { record.passwordHash = passwordHash })
 
+  const testFestival = {
+    title: 'Test Festival',
+    firstDate: new Date('2027-01-15T00:00:00+05:00'),
+    clock: new Date('2027-01-07T04:00:00Z'),
+    datesLocked: true,
+    save: async () => {},
+  }
   const originalMethods = {
     userFindOne: User.findOne,
     userFindById: User.findById,
     userAggregate: User.aggregate,
     eventFind: Event.find,
     festivalFindById: Festival.findById,
+    festivalFindByIdAndUpdate: Festival.findByIdAndUpdate,
+    startSession: mongoose.startSession,
   }
 
   User.findOne = query => ({
@@ -39,11 +49,11 @@ test('login cookies expose only the matching role endpoints and sign out clears 
   User.findById = async id => records.find(record => record._id === String(id)) || null
   User.aggregate = async () => roles.map(role => ({ _id: role, count: 1 }))
   Event.find = async () => []
-  Festival.findById = async () => ({
-    title: 'Test Festival',
-    firstDate: new Date('2027-01-15T00:00:00+05:00'),
-    clock: new Date('2027-01-07T04:00:00Z'),
-    datesLocked: true,
+  Festival.findById = async () => testFestival
+  Festival.findByIdAndUpdate = async () => testFestival
+  mongoose.startSession = async () => ({
+    withTransaction: async action => action(),
+    endSession: async () => {},
   })
 
   const server = app.listen(0, '127.0.0.1')
@@ -76,6 +86,43 @@ test('login cookies expose only the matching role endpoints and sign out clears 
         assert.equal(response.status, role === requiredRole ? 200 : 403, `${role} access to ${endpoint}`)
       }
 
+      if (role === 'Admin') {
+        const clockUpdate = async clock => fetch(`${baseUrl}/api/admin/festival/clock`, {
+          method: 'POST',
+          headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ clock }),
+        })
+        const advanced = await clockUpdate('2027-01-07T09:30')
+        assert.equal(advanced.status, 200)
+        assert.equal((await advanced.json()).festival.clock, '2027-01-07T04:30:00.000Z')
+
+        for (const clock of ['2027-01-07T09:30', '2027-01-07T09:29']) {
+          const rejected = await clockUpdate(clock)
+          assert.equal(rejected.status, 400)
+          assert.match((await rejected.json()).error, /later than the current stored clock/)
+          assert.equal(testFestival.clock.toISOString(), '2027-01-07T04:30:00.000Z')
+        }
+
+        const save = await fetch(`${baseUrl}/api/admin/festival`, {
+          method: 'PATCH',
+          headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            title: 'Updated Test Festival',
+            firstDate: '2027-01-15',
+            clock: '2027-01-07T10:00',
+          }),
+        })
+        assert.equal(save.status, 200)
+        assert.equal((await save.json()).festival.clock, '2027-01-07T04:30:00.000Z')
+        assert.equal(testFestival.clock.toISOString(), '2027-01-07T04:30:00.000Z')
+
+        const removedEndpoint = await fetch(`${baseUrl}/api/admin/festival/advance`, {
+          method: 'POST',
+          headers: { Cookie: cookie },
+        })
+        assert.equal(removedEndpoint.status, 404)
+      }
+
       const logout = await fetch(`${baseUrl}/api/auth/logout`, {
         method: 'POST',
         headers: { Cookie: cookie },
@@ -92,5 +139,7 @@ test('login cookies expose only the matching role endpoints and sign out clears 
     User.aggregate = originalMethods.userAggregate
     Event.find = originalMethods.eventFind
     Festival.findById = originalMethods.festivalFindById
+    Festival.findByIdAndUpdate = originalMethods.festivalFindByIdAndUpdate
+    mongoose.startSession = originalMethods.startSession
   }
 })
