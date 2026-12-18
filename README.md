@@ -51,7 +51,7 @@ The build is generated in root `public/`. `npm start` starts only the API and ex
 
 ### Vercel-only deployment
 
-The repository root is the Vercel project root. The root `src/index.js` exports the Express app as a Vercel Function and connects to MongoDB Atlas; `npm run build` creates the React site in `public/`. `vercel.json` serves that build and rewrites non-API paths to `index.html`, so refreshing any React Router URL works while `/api/*` stays on the same deployment.
+The repository root is the Vercel project root. `api/[...path].js` routes API requests to the Express app exported from `src/index.js`, which connects to MongoDB Atlas; `npm run build` creates the React site in `public/`. `vercel.json` serves that build and rewrites non-API paths to `index.html`, so refreshing any React Router URL works while `/api/*` stays on the same deployment.
 
 1. In MongoDB Atlas, allow connections from Vercel. If your Vercel plan does not provide static outbound IPs, Atlas may require `0.0.0.0/0`; use a dedicated database user with a strong password and grant it access only to `festival_p26`.
 2. In Vercel, import the private GitHub repository and select the repository root as the project root. Keep the build command `npm run build` and output directory `public` (both are configured in `vercel.json`).

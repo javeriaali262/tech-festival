@@ -12,4 +12,5 @@ test('Vercel builds the SPA and leaves API requests on the Express deployment', 
     { source: '/:path((?!api/).*)', destination: '/index.html' },
   ])
   assert.match(await readFile(new URL('src/index.js', root), 'utf8'), /export default app/)
+  assert.match(await readFile(new URL('api/[...path].js', root), 'utf8'), /export \{ default \} from '\.\.\/src\/index\.js'/)
 })
