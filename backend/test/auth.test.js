@@ -6,10 +6,16 @@ import mongoose from 'mongoose'
 process.env.NODE_ENV = 'test'
 process.env.JWT_SECRET = `test-only-${'x'.repeat(40)}`
 
-const [{ default: app }, { Event, Festival, User }] = await Promise.all([
+const [{ default: app }, { Event, Festival, RegistrationSerialization, User }] = await Promise.all([
   import('../src/app.js'),
   import('../src/models.js'),
 ])
+
+const query = value => ({
+  sort() { return this },
+  session() { return this },
+  then(resolve, reject) { return Promise.resolve(value).then(resolve, reject) },
+})
 
 test('login cookies expose only the matching role endpoints and sign out clears access', async () => {
   const roles = ['Participant', 'Organizer', 'Admin', 'Judge']
@@ -40,25 +46,36 @@ test('login cookies expose only the matching role endpoints and sign out clears 
     eventFind: Event.find,
     festivalFindById: Festival.findById,
     festivalFindByIdAndUpdate: Festival.findByIdAndUpdate,
+    serializationUpdateOne: RegistrationSerialization.updateOne,
+    serializationFindOneAndUpdate: RegistrationSerialization.findOneAndUpdate,
     startSession: mongoose.startSession,
   }
+  const serializationUpdates = []
+  const closingQueries = []
+  const festivalSaveOptions = []
+  const transactionSession = {
+    withTransaction: async action => action(),
+    endSession: async () => {},
+  }
+  testFestival.save = async options => { festivalSaveOptions.push(options) }
 
   User.findOne = query => ({
     select: async () => records.find(record => record.email === query.email) || null,
   })
   User.findById = async id => records.find(record => record._id === String(id)) || null
   User.aggregate = async () => roles.map(role => ({ _id: role, count: 1 }))
-  Event.find = () => ({
-    sort() { return this },
-    session() { return this },
-    then(resolve, reject) { return Promise.resolve([]).then(resolve, reject) },
-  })
-  Festival.findById = async () => testFestival
+  Event.find = filter => {
+    if (filter?.closing) closingQueries.push(filter)
+    return query([])
+  }
+  Festival.findById = () => query(testFestival)
   Festival.findByIdAndUpdate = async () => testFestival
-  mongoose.startSession = async () => ({
-    withTransaction: async action => action(),
-    endSession: async () => {},
-  })
+  RegistrationSerialization.updateOne = async () => ({ acknowledged: true })
+  RegistrationSerialization.findOneAndUpdate = async (filter, update, options) => {
+    serializationUpdates.push({ filter, update, options })
+    return { sequence: serializationUpdates.length }
+  }
+  mongoose.startSession = async () => transactionSession
 
   const server = app.listen(0, '127.0.0.1')
   await new Promise(resolve => server.once('listening', resolve))
@@ -99,6 +116,14 @@ test('login cookies expose only the matching role endpoints and sign out clears 
         const advanced = await clockUpdate('2027-01-07T09:30')
         assert.equal(advanced.status, 200)
         assert.equal((await advanced.json()).festival.clock, '2027-01-07T04:30:00.000Z')
+        assert.equal(serializationUpdates[0].filter._id, 'registration')
+        assert.equal(serializationUpdates[0].update.$inc.sequence, 1)
+        assert.equal(serializationUpdates[0].options.session, transactionSession)
+        assert.deepEqual(closingQueries[0].closing, {
+          $gt: new Date('2027-01-07T04:00:00.000Z'),
+          $lte: new Date('2027-01-07T04:30:00.000Z'),
+        })
+        assert.equal(festivalSaveOptions[0].session, transactionSession)
 
         for (const clock of ['2027-01-07T09:30', '2027-01-07T09:29']) {
           const rejected = await clockUpdate(clock)
@@ -144,6 +169,8 @@ test('login cookies expose only the matching role endpoints and sign out clears 
     Event.find = originalMethods.eventFind
     Festival.findById = originalMethods.festivalFindById
     Festival.findByIdAndUpdate = originalMethods.festivalFindByIdAndUpdate
+    RegistrationSerialization.updateOne = originalMethods.serializationUpdateOne
+    RegistrationSerialization.findOneAndUpdate = originalMethods.serializationFindOneAndUpdate
     mongoose.startSession = originalMethods.startSession
   }
 })

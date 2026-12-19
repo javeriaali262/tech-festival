@@ -167,6 +167,7 @@ export async function inviteToTeam({ teamId, actor, email }) {
       team: team._id,
       sender: actor._id,
       recipient: recipient._id,
+      createdAt: festival.clock,
       outcome: 'Pending',
     })
     await invitation.save({ session })

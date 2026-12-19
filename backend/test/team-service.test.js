@@ -222,6 +222,7 @@ test('only the captain can invite a registered Participant and invitations reser
       teamId: team._id, actor: captain, email: ' NEW@example.test ',
     })
     assert.equal(result.invitation.outcome, 'Pending')
+    assert.equal(result.invitation.createdAt.getTime(), clock.getTime())
     assert.equal(team.acceptedMembers.length, 5)
     assert.equal(state.invitations.length, 1)
     assert.equal(notices.length, 1)

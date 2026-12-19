@@ -20,6 +20,7 @@ import { processClosingsBetween } from './clockService.js'
 import {
   countUnreadNotices, listNotices, markAllNoticesRead, markNoticeRead,
 } from './noticeService.js'
+import { withRegistrationTransaction } from './registrationTransactions.js'
 
 const app = express()
 const cookieName = 'utf_session'
@@ -436,7 +437,11 @@ app.patch('/api/admin/festival', requireAuth, requireRole('Admin'), asyncRoute(a
 }))
 app.post('/api/admin/festival/clock', requireAuth, requireRole('Admin'), asyncRoute(async (req, res) => {
   const clock = parsePakistanDateTime(req.body.clock, 'Festival clock')
-  const updated = await scheduleTransaction(async (session, festival) => {
+  const updated = await withRegistrationTransaction(async ({ session }) => {
+    const festival = await Festival.findByIdAndUpdate(
+      'festival', { $inc: { scheduleRevision: 1 } }, { new: true, session },
+    )
+    if (!festival) throw httpError(503, 'Festival setup is not complete. Run the seed script.')
     if (clock <= festival.clock) throw httpError(400, 'Festival clock must be later than the current stored clock.')
     await processClosingsBetween(festival.clock, clock, session)
     festival.clock = clock

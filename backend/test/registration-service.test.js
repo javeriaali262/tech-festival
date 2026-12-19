@@ -4,7 +4,7 @@ import mongoose from 'mongoose'
 import {
   Entry, Event, Festival, Notice, RegistrationSerialization,
 } from '../src/models.js'
-import { registerEntry } from '../src/registrationService.js'
+import { registerEntry, serializeEntry } from '../src/registrationService.js'
 
 const clock = new Date('2027-01-07T05:00:00.000Z')
 const objectId = () => new mongoose.Types.ObjectId()
@@ -96,13 +96,17 @@ async function withRegistrationMocks({ occupancy = 0, confirmedEntries = [], exi
 }
 
 test('a Workshop entry is confirmed directly when a vacancy exists and no eligible waiter is ahead', async () => {
-  await withRegistrationMocks({}, async ({ actor, festival, savedEntries, notices, session }) => {
+  await withRegistrationMocks({}, async ({ actor, event, festival, savedEntries, notices, session }) => {
     const result = await registerEntry({ code: 'WORK1', actor })
 
     assert.equal(result.duplicate, false)
     assert.equal(result.entry.status, 'Confirmed')
+    assert.equal(result.entry.submittedAt.getTime(), festival.clock.getTime())
     assert.equal(result.entry.confirmedAt.getTime(), festival.clock.getTime())
     assert.equal(result.entry.submitSeq, 1)
+    const historyEntry = serializeEntry(result.entry, event)
+    assert.equal(historyEntry.submittedAt, festival.clock.toISOString())
+    assert.equal(historyEntry.confirmedAt, festival.clock.toISOString())
     assert.equal(savedEntries.length, 1)
     assert.equal(notices.length, 1)
     assert.equal(notices[0].documents.length, 1)

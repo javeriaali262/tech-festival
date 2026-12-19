@@ -186,6 +186,7 @@ export async function registerEntry({ code, actor, teamId }) {
       entrant: actor._id,
       rosterSnapshot,
       divisionSnapshot,
+      submittedAt: festival.clock,
       submitSeq,
       confirmedAt: status === 'Confirmed' ? festival.clock : null,
       status,
