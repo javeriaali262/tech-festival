@@ -86,3 +86,25 @@ The repository root is the Vercel project root. `api/gateway.js` routes all `/ap
 If Atlas has not been seeded yet, set the seed account variables from `.env.example` in a local `.env`, then run `npm run seed` from the project root before deploying. Keep those credentials private.
 
 For either host, never add `.env`, passwords, tokens, or database credentials to Git. The root `.gitignore` excludes environment files, generated output, dependency folders, and common credentials files.
+
+passwords and emails:
+
+ADMIN_NAME=Festival Administrator
+ADMIN_EMAIL=admin@example.edu
+ADMIN_PASSWORD=admin@123
+ORGANIZER_ONE_NAME=Dr. Ayesha Khan
+ORGANIZER_ONE_EMAIL=ayesha@gmail.edu.com
+ORGANIZER_ONE_PASSWORD=javeria@25
+ORGANIZER_TWO_NAME=Prof. Bilal Hussain
+ORGANIZER_TWO_EMAIL=bilal@gmail.edu.com
+ORGANIZER_TWO_PASSWORD=javeria@26
+
+PARTICIPANT_A_NAME=maaz 
+PARTICIPANT_A_EMAIL=maaz@gmail.com
+PARTICIPANT_A_PASSWORD=1122334455
+PARTICIPANT_B_NAME=iman 
+PARTICIPANT_B_EMAIL=iman@gmail.com
+PARTICIPANT_B_PASSWORD=44332211
+PARTICIPANT_C_NAME=hiba 
+PARTICIPANT_C_EMAIL=hiba@gmail.com
+PARTICIPANT_C_PASSWORD=66778899
