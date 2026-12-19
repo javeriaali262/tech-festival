@@ -21,6 +21,7 @@ const eventSchema = new mongoose.Schema({
   closing: { type: Date, required: true },
   published: { type: Boolean, default: false },
   organizer: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, immutable: true },
+  assignedJudges: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
 }, { timestamps: true })
 eventSchema.index({ organizer: 1, title: 1 })
 eventSchema.index({ published: 1, closing: 1 })
@@ -136,6 +137,22 @@ const registrationSerializationSchema = new mongoose.Schema({
   sequence: { type: Number, required: true, min: 0, default: 0, validate: Number.isSafeInteger },
 }, { versionKey: false })
 
+const venueSchema = new mongoose.Schema({
+  code: { type: String, required: true, unique: true, uppercase: true, trim: true, match: /^[A-Z0-9]+$/ },
+  name: { type: String, required: true, trim: true, maxlength: 120 },
+  seats: { type: Number, required: true, min: 1, validate: Number.isSafeInteger },
+}, { timestamps: true })
+
+const allocationSchema = new mongoose.Schema({
+  event: { type: mongoose.Schema.Types.ObjectId, ref: 'Event', required: true, unique: true },
+  venue: { type: mongoose.Schema.Types.ObjectId, ref: 'Venue', required: true },
+  day: { type: Number, required: true, min: 1, max: 3, validate: Number.isInteger },
+  startAt: { type: Date, required: true },
+  endAt: { type: Date, required: true },
+  version: { type: Number, required: true, min: 1, validate: Number.isSafeInteger },
+}, { timestamps: true })
+allocationSchema.index({ venue: 1, day: 1, startAt: 1, endAt: 1 })
+
 export const User = mongoose.models.User || mongoose.model('User', userSchema)
 export const Event = mongoose.models.Event || mongoose.model('Event', eventSchema)
 export const Festival = mongoose.models.Festival || mongoose.model('Festival', festivalSchema)
@@ -145,3 +162,5 @@ export const Invitation = mongoose.models.Invitation || mongoose.model('Invitati
 export const Notice = mongoose.models.Notice || mongoose.model('Notice', noticeSchema)
 export const RegistrationSerialization = mongoose.models.RegistrationSerialization ||
   mongoose.model('RegistrationSerialization', registrationSerializationSchema)
+export const Venue = mongoose.models.Venue || mongoose.model('Venue', venueSchema)
+export const Allocation = mongoose.models.Allocation || mongoose.model('Allocation', allocationSchema)
