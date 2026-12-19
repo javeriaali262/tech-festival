@@ -6,7 +6,7 @@ import mongoose from 'mongoose'
 process.env.NODE_ENV = 'test'
 process.env.JWT_SECRET = `test-only-${'x'.repeat(40)}`
 
-const [{ default: app }, { Event, Festival, RegistrationSerialization, User }] = await Promise.all([
+const [{ default: app }, { Entry, Event, Festival, RegistrationSerialization, User }] = await Promise.all([
   import('../src/app.js'),
   import('../src/models.js'),
 ])
@@ -14,6 +14,7 @@ const [{ default: app }, { Event, Festival, RegistrationSerialization, User }] =
 const query = value => ({
   sort() { return this },
   session() { return this },
+  populate() { return this },
   then(resolve, reject) { return Promise.resolve(value).then(resolve, reject) },
 })
 
@@ -39,11 +40,26 @@ test('login cookies expose only the matching role endpoints and sign out clears 
     datesLocked: true,
     save: async () => {},
   }
+  const testEvent = {
+    _id: 'event-test-id',
+    code: 'WEBLAB1',
+    title: 'Web Lab',
+    description: 'Public event details test.',
+    format: 'Workshop',
+    capacity: 5,
+    fee: 0,
+    opening: new Date('2027-01-07T04:00:00Z'),
+    closing: new Date('2027-01-07T05:00:00Z'),
+    published: true,
+    organizer: { name: 'Test Organizer' },
+  }
   const originalMethods = {
     userFindOne: User.findOne,
     userFindById: User.findById,
     userAggregate: User.aggregate,
     eventFind: Event.find,
+    eventFindOne: Event.findOne,
+    entryFind: Entry.find,
     festivalFindById: Festival.findById,
     festivalFindByIdAndUpdate: Festival.findByIdAndUpdate,
     serializationUpdateOne: RegistrationSerialization.updateOne,
@@ -68,6 +84,8 @@ test('login cookies expose only the matching role endpoints and sign out clears 
     if (filter?.closing) closingQueries.push(filter)
     return query([])
   }
+  Event.findOne = () => query(testEvent)
+  Entry.find = () => query([])
   Festival.findById = () => query(testFestival)
   Festival.findByIdAndUpdate = async () => testFestival
   RegistrationSerialization.updateOne = async () => ({ acknowledged: true })
@@ -88,6 +106,12 @@ test('login cookies expose only the matching role endpoints and sign out clears 
   }
 
   try {
+    const catalogResponse = await fetch(`${baseUrl}/api/events`)
+    assert.equal(catalogResponse.status, 200)
+    const detailsResponse = await fetch(`${baseUrl}/api/events/${testEvent.code}`)
+    assert.equal(detailsResponse.status, 200)
+    assert.equal((await detailsResponse.json()).event.code, testEvent.code)
+
     for (const role of roles) {
       const login = await fetch(`${baseUrl}/api/auth/login`, {
         method: 'POST',
@@ -167,6 +191,8 @@ test('login cookies expose only the matching role endpoints and sign out clears 
     User.findById = originalMethods.userFindById
     User.aggregate = originalMethods.userAggregate
     Event.find = originalMethods.eventFind
+    Event.findOne = originalMethods.eventFindOne
+    Entry.find = originalMethods.entryFind
     Festival.findById = originalMethods.festivalFindById
     Festival.findByIdAndUpdate = originalMethods.festivalFindByIdAndUpdate
     RegistrationSerialization.updateOne = originalMethods.serializationUpdateOne

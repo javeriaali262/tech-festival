@@ -73,21 +73,21 @@ function requireAuth(req, res, next) {
   } catch {
     return fail(res, 401, 'Your session is invalid. Please sign in again.')
   }
-  async function optionalUser(req) {
-    const token = req.cookies[cookieName]
-    if (!token) return null
-    let payload
-    try {
-      payload = jwt.verify(token, process.env.JWT_SECRET)
-    } catch {
-      return null
-    }
-    return User.findById(payload.sub)
+}
+async function optionalUser(req) {
+  const token = req.cookies[cookieName]
+  if (!token) return null
+  let payload
+  try {
+    payload = jwt.verify(token, process.env.JWT_SECRET)
+  } catch {
+    return null
   }
-  async function optionalParticipant(req) {
-    const user = await optionalUser(req)
-    return user?.role === 'Participant' ? user : null
-  }
+  return User.findById(payload.sub)
+}
+async function optionalParticipant(req) {
+  const user = await optionalUser(req)
+  return user?.role === 'Participant' ? user : null
 }
 function requireRole(...roles) {
   return (req, res, next) => {
