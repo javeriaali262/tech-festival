@@ -4,6 +4,7 @@ import './App.css'
 import { api } from './api.js'
 import { hasRoleAccess, homeForRole, navigationByRole } from './access.js'
 import { addCalendarDays } from './date.js'
+import { AdminOperationsPage, AttendancePage, JudgePage, MySessionsPage, OrganizerProgramPage, ProgramPage, ResultsPage, StatementsPage } from './task3.jsx'
 
 const Session = createContext(null)
 
@@ -68,7 +69,7 @@ function Layout() {
       <button className="menu-toggle" onClick={() => setMenu(!menu)} aria-label="Toggle navigation" aria-expanded={menu}>☰</button>
       <nav className={menu ? 'nav open' : 'nav'} aria-label="Main navigation" onClick={event => { if (event.target.closest('a')) setMenu(false) }}>
         {showBack && <button type="button" className="btn ghost" onClick={goBack}>← Back</button>}
-        <Link to="/">Home</Link><Link to="/events">Events</Link>
+        <Link to="/">Home</Link><Link to="/events">Events</Link><Link to="/program">Program</Link>
         {user ? <>
           {(navigationByRole[user.role] || []).map(([label, path]) => <Link key={path} to={path}>{label}{path === '/participant/notices' && unreadNoticeCount > 0 && <span className="nav-notice-count" aria-label={`${unreadNoticeCount} unread notices`}>{unreadNoticeCount}</span>}</Link>)}
           {user.role === 'Judge' && <span className="judge-label">Judge</span>}
@@ -82,6 +83,8 @@ function Layout() {
       <Route path="/" element={<Home />} />
       <Route path="/events" element={<Events />} />
       <Route path="/events/:code" element={<EventDetails />} />
+      <Route path="/program" element={<ProgramPage />} />
+      <Route path="/events/:code/results" element={<ResultsPage />} />
       <Route path="/signin" element={<GuestOnly><SignIn /></GuestOnly>} />
       <Route path="/register" element={<GuestOnly><Register /></GuestOnly>} />
       <Route path="/participant" element={<Guard roles={['Participant']}><ParticipantDashboard /></Guard>} />
@@ -89,13 +92,19 @@ function Layout() {
       <Route path="/participant/teams" element={<Guard roles={['Participant']}><MyTeams /></Guard>} />
       <Route path="/participant/invitations" element={<Guard roles={['Participant']}><Invitations /></Guard>} />
       <Route path="/participant/notices" element={<Guard roles={['Participant']}><NoticesPage /></Guard>} />
+      <Route path="/participant/sessions" element={<Guard roles={['Participant']}><MySessionsPage /></Guard>} />
+      <Route path="/participant/statements" element={<Guard roles={['Participant']}><StatementsPage /></Guard>} />
       <Route path="/teams/:id" element={<Guard roles={['Participant']}><TeamDetails /></Guard>} />
       <Route path="/profile" element={<Guard roles={['Participant']}><Profile /></Guard>} />
       <Route path="/organizer" element={<Guard roles={['Organizer']}><OrganizerDashboard /></Guard>} />
       <Route path="/manage-events" element={<Guard roles={['Organizer']}><ManageEvents /></Guard>} />
       <Route path="/organizer/registrations" element={<Guard roles={['Organizer']}><OrganizerRegistrations /></Guard>} />
       <Route path="/organizer/registrations/:code" element={<Guard roles={['Organizer']}><OrganizerEventRegistrations /></Guard>} />
+      <Route path="/organizer/program" element={<Guard roles={['Organizer']}><OrganizerProgramPage /></Guard>} />
+      <Route path="/organizer/program/:code/attendance" element={<Guard roles={['Organizer']}><AttendancePage /></Guard>} />
+      <Route path="/judge" element={<Guard roles={['Judge']}><JudgePage /></Guard>} />
       <Route path="/admin" element={<Guard roles={['Admin']}><AdminDashboard /></Guard>} />
+      <Route path="/admin/operations" element={<Guard roles={['Admin']}><AdminOperationsPage /></Guard>} />
       <Route path="/users" element={<Guard roles={['Admin']}><Users /></Guard>} />
       <Route path="*" element={<NotFound />} />
     </Routes>

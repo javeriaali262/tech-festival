@@ -6,6 +6,7 @@ import {
   countConfirmedByParticipant, entryIsEligible, newEntryStatus, planWaitingPromotions,
 } from './registrationRules.js'
 import { eventState } from './domain.js'
+import { applyWithdrawalFinance, ensureInvoice, entryHasScheduleConflict } from './task3Finance.js'
 
 const activeStatuses = ['Confirmed', 'Waiting']
 const idOf = value => String(value?._id ?? value)
@@ -99,7 +100,7 @@ async function expirePendingInvitations(teamId, clock, session) {
   )
 }
 
-async function settleWaitingEntries(clock, session) {
+export async function settleWaitingEntries(clock, session) {
   const events = await inSession(Event.find({
     published: true,
     opening: { $lte: clock },
@@ -114,12 +115,18 @@ async function settleWaitingEntries(clock, session) {
   }), session)
   const allConfirmedEntries = await inSession(Entry.find({ status: 'Confirmed' }), session)
   const counts = countConfirmedByParticipant(allConfirmedEntries)
-  const promotions = planWaitingPromotions(events, activeEntries, counts)
+  const conflictFree = new Set()
+  for (const entry of activeEntries.filter(item => item.status === 'Waiting')) {
+    const event = events.find(item => idOf(item._id) === idOf(entry.event))
+    if (event && !(await entryHasScheduleConflict(entry, event, session))) conflictFree.add(idOf(entry._id))
+  }
+  const promotions = planWaitingPromotions(events, activeEntries, counts, conflictFree)
 
   for (const { entry, event } of promotions) {
     entry.status = 'Confirmed'
     entry.confirmedAt = clock
     await entry.save({ session })
+    await ensureInvoice(entry, event, session)
     await expirePendingInvitations(entry.team, clock, session)
     await createNotices({
       recipients: entry.rosterSnapshot.map(member => member.participant),
@@ -142,6 +149,7 @@ export async function registerEntry({ code, actor, teamId }) {
 
     const festival = await inSession(Festival.findById('festival'), session)
     if (!festival) throw registrationError(503, 'Festival setup is not complete. Run the seed script.')
+    if (event.cancelled) throw registrationError(400, 'This event has been cancelled.')
     if (!event.published || eventState(event, festival.clock) !== 'Open') {
       throw registrationError(400, 'Entries are accepted only while a published event is Open.')
     }
@@ -174,9 +182,13 @@ export async function registerEntry({ code, actor, teamId }) {
     }), session)
     const confirmedEntries = await inSession(Entry.find({ status: 'Confirmed' }), session)
     const eligibility = entryIsEligible({ rosterSnapshot }, countConfirmedByParticipant(confirmedEntries))
-    const status = newEntryStatus(event.capacity - confirmedAtEvent, eligibility)
+    let status = newEntryStatus(event.capacity - confirmedAtEvent, eligibility)
     if (status === 'Rejected') {
       throw registrationError(409, 'A place is available, but at least one entrant has reached the four-entry limit.')
+    }
+    if (status === 'Confirmed' && await entryHasScheduleConflict({ rosterSnapshot }, event, session)) {
+      // A schedule conflict prevents confirmation but not joining the queue.
+      status = 'Waiting'
     }
 
     const entry = new Entry({
@@ -186,12 +198,12 @@ export async function registerEntry({ code, actor, teamId }) {
       entrant: actor._id,
       rosterSnapshot,
       divisionSnapshot,
-      submittedAt: festival.clock,
       submitSeq,
       confirmedAt: status === 'Confirmed' ? festival.clock : null,
       status,
     })
     await entry.save({ session })
+    if (status === 'Confirmed') await ensureInvoice(entry, event, session)
     if (team) {
       team.locked = true
       await team.save({ session })
@@ -235,10 +247,14 @@ export async function withdrawEntry({ id, actor, reason }) {
       throw registrationError(400, 'The event owner must provide a withdrawal reason.')
     }
 
+    const wasConfirmed = entry.status === 'Confirmed'
     entry.status = 'Withdrawn'
     entry.withdrawalReason = withdrawalReason
     entry.withdrawnBy = actor._id
     await entry.save({ session })
+    if (wasConfirmed) {
+      await applyWithdrawalFinance({ entry, event, actor, byOrganizer: isOwner, clock: festival.clock, session })
+    }
 
     if (entry.team) {
       const team = await inSession(Team.findById(entry.team), session)

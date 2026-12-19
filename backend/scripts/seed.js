@@ -3,7 +3,7 @@ import bcrypt from 'bcrypt'
 import mongoose from 'mongoose'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { Event, Festival, User } from '../src/models.js'
+import { Event, Festival, User, Venue } from '../src/models.js'
 import { parsePakistanDate, parsePakistanDateTime } from '../src/domain.js'
 
 const required = [
@@ -77,7 +77,31 @@ export async function seed(env = process.env) {
         { upsert:true, new:true, runValidators:true, setDefaultsOnInsert:true },
       )
     }
-    console.log(`Seed complete: ${users.length} accounts and ${eventSeeds.length} published events.`)
+    // Task 3: optional judges + venues (only when env values are supplied).
+    const judgeSeeds = [1, 2, 3].map(n => ({
+      name: env[`JUDGE_${n}_NAME`] || `Judge ${n}`,
+      email: env[`JUDGE_${n}_EMAIL`], password: env[`JUDGE_${n}_PASSWORD`],
+    })).filter(j => j.email && j.password)
+    for (const judge of judgeSeeds) {
+      if (judge.password.length < 8) throw new Error('Judge passwords must have at least 8 characters.')
+      await User.findOneAndUpdate(
+        { email: judge.email.trim().toLowerCase() },
+        { $set: { name: judge.name, email: judge.email.trim().toLowerCase(),
+          passwordHash: await bcrypt.hash(judge.password, 12), role: 'Judge',
+          university: 'University Technology Festival' } },
+        { new: true, upsert: true, runValidators: true, setDefaultsOnInsert: true },
+      )
+    }
+    const venueSeeds = [
+      { code: 'HALLA', name: 'Main Hall A', seats: 150 },
+      { code: 'HALLB', name: 'Main Hall B', seats: 130 },
+      { code: 'LAB1', name: 'Computer Lab 1', seats: 30 },
+    ]
+    for (const venue of venueSeeds) {
+      await Venue.findOneAndUpdate({ code: venue.code },
+        { $setOnInsert: venue }, { upsert: true, new: true, runValidators: true })
+    }
+    console.log(`Seed complete: ${users.length} accounts, ${eventSeeds.length} published events, ${judgeSeeds.length} judges and ${venueSeeds.length} venues.`)
   } finally {
     await mongoose.disconnect()
   }

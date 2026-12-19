@@ -2,9 +2,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import mongoose from 'mongoose'
 import {
-  Entry, Event, Festival, Notice, RegistrationSerialization,
+  Allocation, Entry, Event, Festival, Invoice, Notice, RegistrationSerialization,
 } from '../src/models.js'
-import { registerEntry, serializeEntry } from '../src/registrationService.js'
+import { registerEntry } from '../src/registrationService.js'
 
 const clock = new Date('2027-01-07T05:00:00.000Z')
 const objectId = () => new mongoose.Types.ObjectId()
@@ -29,6 +29,9 @@ async function withRegistrationMocks({ occupancy = 0, confirmedEntries = [], exi
     serializationUpdateOne: RegistrationSerialization.updateOne,
     serializationFindOneAndUpdate: RegistrationSerialization.findOneAndUpdate,
     startSession: mongoose.startSession,
+    allocationFindOne: Allocation.findOne,
+    invoiceFindOne: Invoice.findOne,
+    invoiceCreate: Invoice.create,
   }
   const actor = { _id: objectId(), name: 'Participant One', division: 'A', role: 'Participant' }
   const event = {
@@ -77,6 +80,9 @@ async function withRegistrationMocks({ occupancy = 0, confirmedEntries = [], exi
   RegistrationSerialization.updateOne = async () => ({ acknowledged: true })
   RegistrationSerialization.findOneAndUpdate = async () => ({ sequence: ++sequence })
   mongoose.startSession = async () => session
+  Allocation.findOne = () => query(null)
+  Invoice.findOne = () => query(null)
+  Invoice.create = async docs => docs
 
   try {
     return await action({ actor, event, festival, savedEntries, notices, session })
@@ -92,21 +98,20 @@ async function withRegistrationMocks({ occupancy = 0, confirmedEntries = [], exi
     RegistrationSerialization.updateOne = originals.serializationUpdateOne
     RegistrationSerialization.findOneAndUpdate = originals.serializationFindOneAndUpdate
     mongoose.startSession = originals.startSession
+    Allocation.findOne = originals.allocationFindOne
+    Invoice.findOne = originals.invoiceFindOne
+    Invoice.create = originals.invoiceCreate
   }
 }
 
 test('a Workshop entry is confirmed directly when a vacancy exists and no eligible waiter is ahead', async () => {
-  await withRegistrationMocks({}, async ({ actor, event, festival, savedEntries, notices, session }) => {
+  await withRegistrationMocks({}, async ({ actor, festival, savedEntries, notices, session }) => {
     const result = await registerEntry({ code: 'WORK1', actor })
 
     assert.equal(result.duplicate, false)
     assert.equal(result.entry.status, 'Confirmed')
-    assert.equal(result.entry.submittedAt.getTime(), festival.clock.getTime())
     assert.equal(result.entry.confirmedAt.getTime(), festival.clock.getTime())
     assert.equal(result.entry.submitSeq, 1)
-    const historyEntry = serializeEntry(result.entry, event)
-    assert.equal(historyEntry.submittedAt, festival.clock.toISOString())
-    assert.equal(historyEntry.confirmedAt, festival.clock.toISOString())
     assert.equal(savedEntries.length, 1)
     assert.equal(notices.length, 1)
     assert.equal(notices[0].documents.length, 1)

@@ -20,8 +20,10 @@ const eventSchema = new mongoose.Schema({
   opening: { type: Date, required: true },
   closing: { type: Date, required: true },
   published: { type: Boolean, default: false },
+  cancelled: { type: Boolean, default: false },
+  cancelledAt: { type: Date, default: null },
+  cancellationReason: { type: String, trim: true, default: '' },
   organizer: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, immutable: true },
-  assignedJudges: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
 }, { timestamps: true })
 eventSchema.index({ organizer: 1, title: 1 })
 eventSchema.index({ published: 1, closing: 1 })
@@ -137,22 +139,6 @@ const registrationSerializationSchema = new mongoose.Schema({
   sequence: { type: Number, required: true, min: 0, default: 0, validate: Number.isSafeInteger },
 }, { versionKey: false })
 
-const venueSchema = new mongoose.Schema({
-  code: { type: String, required: true, unique: true, uppercase: true, trim: true, match: /^[A-Z0-9]+$/ },
-  name: { type: String, required: true, trim: true, maxlength: 120 },
-  seats: { type: Number, required: true, min: 1, validate: Number.isSafeInteger },
-}, { timestamps: true })
-
-const allocationSchema = new mongoose.Schema({
-  event: { type: mongoose.Schema.Types.ObjectId, ref: 'Event', required: true, unique: true },
-  venue: { type: mongoose.Schema.Types.ObjectId, ref: 'Venue', required: true },
-  day: { type: Number, required: true, min: 1, max: 3, validate: Number.isInteger },
-  startAt: { type: Date, required: true },
-  endAt: { type: Date, required: true },
-  version: { type: Number, required: true, min: 1, validate: Number.isSafeInteger },
-}, { timestamps: true })
-allocationSchema.index({ venue: 1, day: 1, startAt: 1, endAt: 1 })
-
 export const User = mongoose.models.User || mongoose.model('User', userSchema)
 export const Event = mongoose.models.Event || mongoose.model('Event', eventSchema)
 export const Festival = mongoose.models.Festival || mongoose.model('Festival', festivalSchema)
@@ -162,5 +148,133 @@ export const Invitation = mongoose.models.Invitation || mongoose.model('Invitati
 export const Notice = mongoose.models.Notice || mongoose.model('Notice', noticeSchema)
 export const RegistrationSerialization = mongoose.models.RegistrationSerialization ||
   mongoose.model('RegistrationSerialization', registrationSerializationSchema)
+
+// ---- Task 3: program, finance, attendance, judging ----
+const venueSchema = new mongoose.Schema({
+  code: { type: String, required: true, unique: true, uppercase: true, trim: true, match: /^[A-Z0-9]+$/ },
+  name: { type: String, required: true, trim: true, maxlength: 160 },
+  seats: { type: Number, required: true, min: 1, validate: Number.isInteger },
+}, { timestamps: true })
+
+const allocationSchema = new mongoose.Schema({
+  event: { type: mongoose.Schema.Types.ObjectId, ref: 'Event', required: true, unique: true },
+  venue: { type: mongoose.Schema.Types.ObjectId, ref: 'Venue', required: true },
+  day: { type: String, required: true, match: /^\d{4}-\d{2}-\d{2}$/ },
+  startMinutes: { type: Number, required: true },
+  endMinutes: { type: Number, required: true },
+  version: { type: Number, required: true, default: 1 },
+  attendanceOpenedAt: { type: Date, default: null },
+  attendanceFinalAt: { type: Date, default: null },
+  judges: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
+  judgesFixed: { type: Boolean, default: false },
+}, { timestamps: true })
+
+const invoiceSchema = new mongoose.Schema({
+  entry: { type: mongoose.Schema.Types.ObjectId, ref: 'Entry', required: true, unique: true },
+  event: { type: mongoose.Schema.Types.ObjectId, ref: 'Event', required: true },
+  originalFee: { type: Number, required: true },
+  discount: { type: Number, required: true, default: 0 },
+  charge: { type: Number, required: true },
+  confirmedAt: { type: Date, required: true },
+  voided: { type: Boolean, default: false },
+  refundEntitlement: { type: Number, default: 0 },
+  refundReason: { type: String, trim: true, default: '' },
+}, { timestamps: true })
+
+const paymentSchema = new mongoose.Schema({
+  invoice: { type: mongoose.Schema.Types.ObjectId, ref: 'Invoice', required: true },
+  entry: { type: mongoose.Schema.Types.ObjectId, ref: 'Entry', required: true },
+  event: { type: mongoose.Schema.Types.ObjectId, ref: 'Event', required: true },
+  payer: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+  amount: { type: Number, required: true },
+  reference: { type: String, required: true, trim: true },
+  referenceKey: { type: String, required: true, unique: true },
+  status: { type: String, enum: ['Pending','Verified','Rejected','Voided'], default: 'Pending' },
+  submittedAt: { type: Date, required: true },
+  decidedAt: { type: Date, default: null },
+  decidedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+  rejectionReason: { type: String, trim: true, default: '' },
+  verifiedBeforeCancellation: { type: Boolean, default: null },
+}, { timestamps: true })
+paymentSchema.index({ entry: 1, status: 1 })
+
+const refundInstallmentSchema = new mongoose.Schema({
+  invoice: { type: mongoose.Schema.Types.ObjectId, ref: 'Invoice', required: true },
+  entry: { type: mongoose.Schema.Types.ObjectId, ref: 'Entry', required: true },
+  event: { type: mongoose.Schema.Types.ObjectId, ref: 'Event', required: true },
+  amount: { type: Number, required: true, min: 1 },
+  transactionId: { type: String, required: true, trim: true },
+  transactionKey: { type: String, required: true, unique: true },
+  paidAt: { type: Date, required: true },
+  paidBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+}, { timestamps: true })
+
+const attendanceSchema = new mongoose.Schema({
+  event: { type: mongoose.Schema.Types.ObjectId, ref: 'Event', required: true },
+  entry: { type: mongoose.Schema.Types.ObjectId, ref: 'Entry', required: true },
+  participant: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+  present: { type: Boolean, default: null },
+}, { timestamps: true })
+attendanceSchema.index({ event: 1, entry: 1, participant: 1 }, { unique: true })
+
+const evaluationSchema = new mongoose.Schema({
+  event: { type: mongoose.Schema.Types.ObjectId, ref: 'Event', required: true },
+  entry: { type: mongoose.Schema.Types.ObjectId, ref: 'Entry', required: true },
+  judge: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+  status: { type: String, enum: ['Draft','Submitted'], default: 'Draft' },
+  design: { type: Number, default: null },
+  execution: { type: Number, default: null },
+  impact: { type: Number, default: null },
+  versions: [{ design: Number, execution: Number, impact: Number, submittedAt: Date, _id: false }],
+  submittedAt: { type: Date, default: null },
+}, { timestamps: true })
+evaluationSchema.index({ event: 1, entry: 1, judge: 1 }, { unique: true })
+
+const publicationSchema = new mongoose.Schema({
+  event: { type: mongoose.Schema.Types.ObjectId, ref: 'Event', required: true },
+  version: { type: Number, required: true },
+  publishedAt: { type: Date, required: true },
+  publishedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+  rankings: [{ entry: mongoose.Schema.Types.ObjectId, teamName: String, rank: Number,
+    designAverage: Number, executionAverage: Number, impactAverage: Number, total: Number, _id: false }],
+}, { timestamps: true })
+publicationSchema.index({ event: 1, version: 1 }, { unique: true })
+
+const appealSchema = new mongoose.Schema({
+  event: { type: mongoose.Schema.Types.ObjectId, ref: 'Event', required: true },
+  entry: { type: mongoose.Schema.Types.ObjectId, ref: 'Entry', required: true },
+  captain: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+  criterion: { type: String, enum: ['design','execution','impact'], required: true },
+  grounds: { type: String, required: true, trim: true, maxlength: 2000 },
+  submittedAt: { type: Date, required: true },
+  basedOnVersion: { type: Number, required: true },
+  status: { type: String, enum: ['Pending','Accepted','Rejected'], default: 'Pending' },
+  rulingReason: { type: String, trim: true, default: '' },
+  certifiedScore: { type: Number, default: null },
+  ruledAt: { type: Date, default: null },
+  ruledBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+  rulings: [{ status: String, reason: String, certifiedScore: Number, basedOnVersion: Number, ruledAt: Date, ruledBy: mongoose.Schema.Types.ObjectId, _id: false }],
+}, { timestamps: true })
+appealSchema.index({ event: 1, entry: 1, criterion: 1 }, { unique: true })
+
+const auditSchema = new mongoose.Schema({
+  event: { type: mongoose.Schema.Types.ObjectId, ref: 'Event', default: null },
+  eventCode: { type: String, trim: true, default: '' },
+  action: { type: String, required: true, trim: true },
+  actor: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+  actorLabel: { type: String, trim: true, default: 'System' },
+  at: { type: Date, required: true },
+  before: { type: mongoose.Schema.Types.Mixed, default: null },
+  after: { type: mongoose.Schema.Types.Mixed, default: null },
+}, { timestamps: true })
+
 export const Venue = mongoose.models.Venue || mongoose.model('Venue', venueSchema)
 export const Allocation = mongoose.models.Allocation || mongoose.model('Allocation', allocationSchema)
+export const Invoice = mongoose.models.Invoice || mongoose.model('Invoice', invoiceSchema)
+export const Payment = mongoose.models.Payment || mongoose.model('Payment', paymentSchema)
+export const RefundInstallment = mongoose.models.RefundInstallment || mongoose.model('RefundInstallment', refundInstallmentSchema)
+export const Attendance = mongoose.models.Attendance || mongoose.model('Attendance', attendanceSchema)
+export const Evaluation = mongoose.models.Evaluation || mongoose.model('Evaluation', evaluationSchema)
+export const Publication = mongoose.models.Publication || mongoose.model('Publication', publicationSchema)
+export const Appeal = mongoose.models.Appeal || mongoose.model('Appeal', appealSchema)
+export const AuditLog = mongoose.models.AuditLog || mongoose.model('AuditLog', auditSchema)

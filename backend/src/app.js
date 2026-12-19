@@ -18,9 +18,16 @@ import {
 } from './teamService.js'
 import { processClosingsBetween } from './clockService.js'
 import {
+  adminReports, adminStatementLookup, allocateEvent, assignJudges, cancelEvent,
+  decidePayment, finalizeAttendance, getAllocation, getAttendance, getProgram,
+  getResults, judgeAssignments, listAppeals, listAudit, listJudges,
+  listPendingPayments, listVenues, markAttendance, mySessions, myStatements,
+  openAttendance, payRefundInstallment, publishResults, ruleAppeal,
+  saveEvaluation, submitAppeal, submitPayment, upsertVenue,
+} from './task3Service.js'
+import {
   countUnreadNotices, listNotices, markAllNoticesRead, markNoticeRead,
 } from './noticeService.js'
-import { withRegistrationTransaction } from './registrationTransactions.js'
 
 const app = express()
 const cookieName = 'utf_session'
@@ -52,7 +59,7 @@ function serializeEvent(event, clock, withOrganizer = false) {
   const result = {
     code: event.code, title: event.title, description: event.description, format: event.format,
     capacity: event.capacity, fee: event.fee, opening: event.opening.toISOString(),
-    closing: event.closing.toISOString(), published: event.published, state: eventState(event, clock),
+    closing: event.closing.toISOString(), published: event.published, cancelled: Boolean(event.cancelled), state: eventState(event, clock),
   }
   if (withOrganizer && event.organizer) result.organizer = { name: event.organizer.name }
   return result
@@ -75,19 +82,19 @@ function requireAuth(req, res, next) {
   }
 }
 async function optionalUser(req) {
-  const token = req.cookies[cookieName]
-  if (!token) return null
-  let payload
-  try {
-    payload = jwt.verify(token, process.env.JWT_SECRET)
-  } catch {
-    return null
+    const token = req.cookies[cookieName]
+    if (!token) return null
+    let payload
+    try {
+      payload = jwt.verify(token, process.env.JWT_SECRET)
+    } catch {
+      return null
+    }
+    return User.findById(payload.sub)
   }
-  return User.findById(payload.sub)
-}
-async function optionalParticipant(req) {
-  const user = await optionalUser(req)
-  return user?.role === 'Participant' ? user : null
+  async function optionalParticipant(req) {
+    const user = await optionalUser(req)
+    return user?.role === 'Participant' ? user : null
 }
 function requireRole(...roles) {
   return (req, res, next) => {
@@ -437,11 +444,7 @@ app.patch('/api/admin/festival', requireAuth, requireRole('Admin'), asyncRoute(a
 }))
 app.post('/api/admin/festival/clock', requireAuth, requireRole('Admin'), asyncRoute(async (req, res) => {
   const clock = parsePakistanDateTime(req.body.clock, 'Festival clock')
-  const updated = await withRegistrationTransaction(async ({ session }) => {
-    const festival = await Festival.findByIdAndUpdate(
-      'festival', { $inc: { scheduleRevision: 1 } }, { new: true, session },
-    )
-    if (!festival) throw httpError(503, 'Festival setup is not complete. Run the seed script.')
+  const updated = await scheduleTransaction(async (session, festival) => {
     if (clock <= festival.clock) throw httpError(400, 'Festival clock must be later than the current stored clock.')
     await processClosingsBetween(festival.clock, clock, session)
     festival.clock = clock
@@ -487,6 +490,92 @@ app.patch('/api/notices/:id/read', requireAuth, asyncRoute(async (req, res) => {
   res.json({ notice: await markNoticeRead(req.params.id, req.user._id) })
 }))
 
+
+// ---- Task 3 routes ----
+app.get('/api/program', asyncRoute(async (req, res) => {
+  res.json(await getProgram({ day: String(req.query.day ?? ''), venueCode: String(req.query.venue ?? '') }))
+}))
+app.get('/api/participant/sessions', requireAuth, requireRole('Participant'), asyncRoute(async (req, res) => {
+  res.json(await mySessions(req.user._id))
+}))
+app.get('/api/participant/statements', requireAuth, requireRole('Participant'), asyncRoute(async (req, res) => {
+  res.json({ statements: await myStatements(req.user._id) })
+}))
+app.post('/api/entries/:id/payment', requireAuth, requireRole('Participant'), asyncRoute(async (req, res) => {
+  res.json(await submitPayment({ actor: req.user, entryId: req.params.id, reference: req.body?.reference }))
+}))
+app.get('/api/venues', asyncRoute(async (req, res) => res.json({ venues: await listVenues() })))
+app.post('/api/admin/venues', requireAuth, requireRole('Admin'), asyncRoute(async (req, res) => {
+  res.status(201).json({ venue: await upsertVenue({ actor: req.user, ...req.body }) })
+}))
+app.get('/api/organizer/events/:code/allocation', requireAuth, requireRole('Organizer'), asyncRoute(async (req, res) => {
+  res.json(await getAllocation({ actor: req.user, code: req.params.code }))
+}))
+app.post('/api/organizer/events/:code/allocation', requireAuth, requireRole('Organizer'), asyncRoute(async (req, res) => {
+  res.json(await allocateEvent({ actor: req.user, code: req.params.code, ...req.body }))
+}))
+app.get('/api/organizer/judges', requireAuth, requireRole('Organizer'), asyncRoute(async (req, res) => {
+  res.json({ judges: await listJudges() })
+}))
+app.post('/api/organizer/events/:code/judges', requireAuth, requireRole('Organizer'), asyncRoute(async (req, res) => {
+  res.json(await assignJudges({ actor: req.user, code: req.params.code, judgeIds: req.body?.judgeIds }))
+}))
+app.post('/api/organizer/events/:code/attendance/open', requireAuth, requireRole('Organizer'), asyncRoute(async (req, res) => {
+  res.json(await openAttendance({ actor: req.user, code: req.params.code }))
+}))
+app.get('/api/organizer/events/:code/attendance', requireAuth, requireRole('Organizer'), asyncRoute(async (req, res) => {
+  res.json(await getAttendance({ actor: req.user, code: req.params.code }))
+}))
+app.post('/api/organizer/events/:code/attendance/mark', requireAuth, requireRole('Organizer'), asyncRoute(async (req, res) => {
+  res.json(await markAttendance({ actor: req.user, code: req.params.code, ...req.body }))
+}))
+app.post('/api/organizer/events/:code/attendance/finalize', requireAuth, requireRole('Organizer'), asyncRoute(async (req, res) => {
+  res.json(await finalizeAttendance({ actor: req.user, code: req.params.code }))
+}))
+app.post('/api/organizer/events/:code/publish-results', requireAuth, requireRole('Organizer'), asyncRoute(async (req, res) => {
+  res.json(await publishResults({ actor: req.user, code: req.params.code }))
+}))
+app.get('/api/judge/assignments', requireAuth, requireRole('Judge'), asyncRoute(async (req, res) => {
+  res.json({ assignments: await judgeAssignments(req.user._id) })
+}))
+app.post('/api/judge/events/:code/evaluations', requireAuth, requireRole('Judge'), asyncRoute(async (req, res) => {
+  res.json(await saveEvaluation({ actor: req.user, code: req.params.code, ...req.body }))
+}))
+app.get('/api/events/:code/results', asyncRoute(async (req, res) => {
+  const viewer = await optionalUser(req)
+  res.json(await getResults({ code: req.params.code, version: req.query.version, viewer }))
+}))
+app.post('/api/events/:code/appeals', requireAuth, requireRole('Participant'), asyncRoute(async (req, res) => {
+  res.status(201).json(await submitAppeal({ actor: req.user, code: req.params.code, ...req.body }))
+}))
+app.get('/api/admin/payments/pending', requireAuth, requireRole('Admin'), asyncRoute(async (req, res) => {
+  res.json({ payments: await listPendingPayments() })
+}))
+app.post('/api/admin/payments/:id/decide', requireAuth, requireRole('Admin'), asyncRoute(async (req, res) => {
+  res.json(await decidePayment({ actor: req.user, paymentId: req.params.id, ...req.body }))
+}))
+app.post('/api/admin/entries/:id/refund-installment', requireAuth, requireRole('Admin'), asyncRoute(async (req, res) => {
+  res.json(await payRefundInstallment({ actor: req.user, entryId: req.params.id, ...req.body }))
+}))
+app.post('/api/admin/events/:code/cancel', requireAuth, requireRole('Admin'), asyncRoute(async (req, res) => {
+  res.json(await cancelEvent({ actor: req.user, code: req.params.code, reason: req.body?.reason }))
+}))
+app.get('/api/admin/statement', requireAuth, requireRole('Admin'), asyncRoute(async (req, res) => {
+  res.json(await adminStatementLookup({ entryId: req.query.entryId, reference: req.query.reference }))
+}))
+app.get('/api/admin/reports', requireAuth, requireRole('Admin'), asyncRoute(async (req, res) => {
+  res.json(await adminReports({ organizerId: req.query.organizerId, eventCode: req.query.eventCode }))
+}))
+app.get('/api/admin/appeals', requireAuth, requireRole('Admin'), asyncRoute(async (req, res) => {
+  res.json({ appeals: await listAppeals() })
+}))
+app.post('/api/admin/appeals/:id/rule', requireAuth, requireRole('Admin'), asyncRoute(async (req, res) => {
+  res.json(await ruleAppeal({ actor: req.user, appealId: req.params.id, ...req.body }))
+}))
+app.get('/api/admin/audit', requireAuth, requireRole('Admin'), asyncRoute(async (req, res) => {
+  res.json({ audit: await listAudit({ eventCode: req.query.eventCode, action: req.query.action }) })
+}))
+
 app.use('/api', (req, res) => fail(res, 404, 'API endpoint not found.'))
 app.use((error, req, res, next) => {
   if (res.headersSent) return next(error)
@@ -495,7 +584,7 @@ app.use((error, req, res, next) => {
     console.error(error)
     return res.status(status).json({ error: 'An unexpected server error occurred.' })
   }
-  res.status(status).json({ error: normalizeUserError(error) })
+  res.status(status).json({ error: normalizeUserError(error), conflicts: error.conflicts, current: error.current, currentVersion: error.currentVersion })
 })
 
 function escapeRegex(value) { return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') }

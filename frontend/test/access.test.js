@@ -9,15 +9,18 @@ const expectedRoutes = {
     ['My Teams', '/participant/teams'],
     ['Invitations', '/participant/invitations'],
     ['Notices', '/participant/notices'],
+    ['My Sessions', '/participant/sessions'],
+    ['My Statements', '/participant/statements'],
     ['My Profile', '/profile'],
   ],
   Organizer: [
     ['Organizer Dashboard', '/organizer'],
     ['Manage Events', '/manage-events'],
     ['Event Registrations', '/organizer/registrations'],
+    ['Program & Judging', '/organizer/program'],
   ],
-  Admin: [['Admin Dashboard', '/admin'], ['Users', '/users']],
-  Judge: [['My identity', '/']],
+  Admin: [['Admin Dashboard', '/admin'], ['Users', '/users'], ['Operations', '/admin/operations']],
+  Judge: [['Judge Dashboard', '/judge']],
 }
 
 test('each role sees only its own dashboard links and receives its matching landing page', () => {

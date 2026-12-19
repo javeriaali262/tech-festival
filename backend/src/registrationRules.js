@@ -30,7 +30,7 @@ export function newEntryStatus(vacancies, eligible) {
   return eligible ? 'Confirmed' : 'Rejected'
 }
 
-export function planWaitingPromotions(events, entries, confirmedCounts) {
+export function planWaitingPromotions(events, entries, confirmedCounts, extraEligibleIds = null) {
   const occupancy = new Map(events.map(event => [idOf(event._id), 0]))
   const queues = new Map(events.map(event => [idOf(event._id), []]))
 
@@ -53,7 +53,8 @@ export function planWaitingPromotions(events, entries, confirmedCounts) {
       const eventId = idOf(event._id)
       if (occupancy.get(eventId) >= event.capacity) continue
       const entry = queues.get(eventId).find(candidate =>
-        !promotedIds.has(idOf(candidate._id)) && entryIsEligible(candidate, counts))
+        !promotedIds.has(idOf(candidate._id)) && entryIsEligible(candidate, counts) &&
+        (!extraEligibleIds || extraEligibleIds.has(idOf(candidate._id))))
       if (entry) candidates.push({ event, entry })
     }
     if (!candidates.length) break
